@@ -4,7 +4,8 @@ WhatsApp Baileys Service for self-hosted gateway integration.
 
 from typing import Dict, Any, Optional
 import structlog
-from app.services.whatsapp_gateway_client import WhatsAppGatewayClient
+from app.services.integrations.whatsapp import extract_provider_message_id
+from app.services.whatsapp_gateway_client import WhatsAppGatewayClient, WhatsAppGatewayError
 
 logger = structlog.get_logger(__name__)
 
@@ -76,6 +77,22 @@ class WhatsAppBaileysService:
             return {"status": "uninitialized"}
         return await self.client.get_session_status(self.session_id)
 
+    @staticmethod
+    def _normalize_send_response(result: Any) -> Dict[str, Any]:
+        """
+        Normalize Baileys gateway send response so top-level ``id`` is present.
+
+        Fails closed with WhatsAppGatewayError when no provider message ID is returned.
+        """
+        if not isinstance(result, dict) or not result:
+            raise WhatsAppGatewayError("Empty or malformed Baileys gateway response")
+        msg_id = extract_provider_message_id(result)
+        if not msg_id:
+            raise WhatsAppGatewayError("Baileys gateway response missing message ID")
+        if result.get("id") == msg_id:
+            return result
+        return {**result, "id": msg_id}
+
     async def send_message(
         self,
         to: str,
@@ -84,7 +101,7 @@ class WhatsAppBaileysService:
         extra: Optional[Dict[str, Any]] = None,
         **kwargs: Any
     ) -> Dict[str, Any]:
-        """Send outbound text message through Baileys gateway."""
+        """Send outbound text message through Baileys gateway (live response UNVERIFIED)."""
         if not self.session_id:
             raise ValueError("Cannot send message without an active session_id")
         jid = self.normalize_jid(to)
@@ -92,13 +109,14 @@ class WhatsAppBaileysService:
         for k, v in kwargs.items():
             if k not in merged_extra:
                 merged_extra[k] = v
-        return await self.client.send_message(
+        result = await self.client.send_message(
             session_id=self.session_id,
             to=jid,
             message=message,
             message_type=message_type,
             extra=merged_extra
         )
+        return self._normalize_send_response(result)
 
     async def send_media(
         self,
@@ -107,18 +125,19 @@ class WhatsAppBaileysService:
         caption: Optional[str] = None,
         media_type: str = "image"
     ) -> Dict[str, Any]:
-        """Send media message through Baileys gateway."""
+        """Send media message through Baileys gateway (live response UNVERIFIED)."""
         if not self.session_id:
             raise ValueError("Cannot send media without an active session_id")
         jid = self.normalize_jid(to)
         extra = {"media_url": media_url, "caption": caption or ""}
-        return await self.client.send_message(
+        result = await self.client.send_message(
             session_id=self.session_id,
             to=jid,
             message=caption or "",
             message_type=media_type,
             extra=extra
         )
+        return self._normalize_send_response(result)
 
     async def logout_session(self, session_id: Optional[str] = None) -> Dict[str, Any]:
         """Close and discard Baileys session."""

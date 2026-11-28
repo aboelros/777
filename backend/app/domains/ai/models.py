@@ -192,3 +192,11 @@ class BotActivity(Base):
     def __repr__(self):
         return f"<BotActivity {self.id} - {self.activity_type}>"
 
+
+# Master AI Brain Dynamic Persona Models
+from app.domains.ai.models_persona import BusinessPersona, PersonaVersion
+from app.domains.ai.rag.models import KnowledgeDocument, KnowledgeChunk
+from app.domains.ai.models_tokens import AIConsumedToken  # noqa: F401
+from app.domains.ai.dispatch.models import (  # noqa: F401
+    AIDispatchIntent, TakeoverQuarantine, AIDispatchOrphanedAcknowledgement, AIDispatchAuditLog,
+)

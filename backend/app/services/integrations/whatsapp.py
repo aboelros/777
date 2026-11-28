@@ -10,6 +10,33 @@ from app.core.config import settings
 logger = structlog.get_logger(__name__)
 
 
+def extract_provider_message_id(result: Any) -> Optional[str]:
+    """Extract outbound message ID from Meta Cloud API or gateway response payloads."""
+    if not isinstance(result, dict):
+        return None
+    for key in ("id", "message_id"):
+        val = result.get(key)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    messages = result.get("messages")
+    if isinstance(messages, list) and messages:
+        first = messages[0]
+        if isinstance(first, dict):
+            for key in ("id", "message_id"):
+                val = first.get(key)
+                if isinstance(val, str) and val.strip():
+                    return val.strip()
+    key_obj = result.get("key")
+    if isinstance(key_obj, dict):
+        val = key_obj.get("id")
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    data_obj = result.get("data")
+    if isinstance(data_obj, dict):
+        return extract_provider_message_id(data_obj)
+    return None
+
+
 class WhatsAppService:
     """Service for WhatsApp Business API integration."""
     
@@ -62,13 +89,27 @@ class WhatsAppService:
             async with httpx.AsyncClient() as client:
                 response = await client.post(url, json=payload, headers=headers)
                 response.raise_for_status()
-                
+
                 result = response.json()
-                logger.info("WhatsApp message sent", to=to, message_id=result.get("messages", [{}])[0].get("id"))
-                
-                return result
+                if not isinstance(result, dict) or not result:
+                    logger.error("Empty or malformed WhatsApp Cloud API response", to=to)
+                    raise ValueError("Empty or malformed WhatsApp Cloud API response")
+
+                message_id = extract_provider_message_id(result)
+                if not message_id:
+                    logger.error("WhatsApp Cloud API response missing message ID", to=to, raw=result)
+                    raise ValueError("WhatsApp Cloud API response missing message ID")
+
+                logger.info("WhatsApp message sent", to=to, message_id=message_id)
+                return {
+                    "id": message_id,
+                    "status": "sent",
+                    "raw": result,
+                }
         except httpx.HTTPError as e:
             logger.error("Failed to send WhatsApp message", error=str(e))
+            raise
+        except ValueError:
             raise
     
     async def send_template(

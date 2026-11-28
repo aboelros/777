@@ -45,5 +45,8 @@ class RetrievalResult(BaseModel):
     chunks: List[KnowledgeChunk] = Field(default_factory=list)
     sources: List[SourceReference] = Field(default_factory=list)
     has_sufficient_evidence: bool = False
+    requires_clarification: bool = False
     is_conflicting: bool = False
+    rejection_reason: Optional[str] = None
     formatted_context: str = ""
+    retrieval_mode: str = "semantic_hybrid"  # semantic_hybrid, lexical_degraded, unavailable

@@ -37,20 +37,28 @@ if [ "$ENVIRONMENT_LOWER" = "production" ] || [ "$ENVIRONMENT_LOWER" = "prod" ];
     echo "[MIGRATION GOVERNANCE] NOTICE: Automatic migrations on startup are DISABLED in production environment."
     echo "[MIGRATION GOVERNANCE] Schema migrations must be applied via authorized release pipelines or operator command:"
     echo "[MIGRATION GOVERNANCE]   python -m alembic upgrade head"
+elif [ "$ENVIRONMENT_LOWER" = "pilot" ]; then
+    if [ "${RUN_MIGRATIONS_ON_STARTUP:-false}" = "true" ]; then
+        echo "[MIGRATION GOVERNANCE] FAIL CLOSED: RUN_MIGRATIONS_ON_STARTUP=true is strictly PROHIBITED in pilot."
+        exit 1
+    fi
+    echo "[MIGRATION GOVERNANCE] NOTICE: Automatic migrations on startup are DISABLED in pilot environment."
+    echo "[MIGRATION GOVERNANCE] Schema migrations must be applied via a separate operator command:"
+    echo "[MIGRATION GOVERNANCE]   python -m alembic upgrade head"
 elif [ "$ENVIRONMENT_LOWER" = "staging" ] || [ "$ENVIRONMENT_LOWER" = "stage" ]; then
     if [ "${RUN_MIGRATIONS_ON_STARTUP:-false}" = "true" ]; then
-        echo "[MIGRATION GOVERNANCE] Explicit RUN_MIGRATIONS_ON_STARTUP=true detected for staging. Running migrations..."
+        echo "[MIGRATION GOVERNANCE] Explicit RUN_MIGRATIONS_ON_STARTUP=true detected for $ENVIRONMENT_LOWER. Running migrations..."
         if ! python -m alembic upgrade head; then
             echo "CRITICAL ERROR: Migration failed during startup. Halting to protect database consistency."
             exit 1
         fi
         echo "[MIGRATION GOVERNANCE] Migrations completed successfully."
     else
-        echo "[MIGRATION GOVERNANCE] NOTICE: Automatic migrations on startup are DISABLED by default in staging."
-        echo "[MIGRATION GOVERNANCE] To enable in staging, set RUN_MIGRATIONS_ON_STARTUP=true, or run manually:"
+        echo "[MIGRATION GOVERNANCE] NOTICE: Automatic migrations on startup are DISABLED by default in $ENVIRONMENT_LOWER."
+        echo "[MIGRATION GOVERNANCE] To enable in $ENVIRONMENT_LOWER, set RUN_MIGRATIONS_ON_STARTUP=true, or run manually:"
         echo "[MIGRATION GOVERNANCE]   python -m alembic upgrade head"
     fi
-else
+elif [ "$ENVIRONMENT_LOWER" = "development" ] || [ "$ENVIRONMENT_LOWER" = "dev" ] || [ "$ENVIRONMENT_LOWER" = "local" ] || [ "$ENVIRONMENT_LOWER" = "test" ] || [ "$ENVIRONMENT_LOWER" = "testing" ]; then
     # Non-production (development, test, local)
     if [ "${RUN_MIGRATIONS_ON_STARTUP:-true}" = "false" ]; then
         echo "[MIGRATION GOVERNANCE] Startup migrations explicitly disabled via RUN_MIGRATIONS_ON_STARTUP=false."
@@ -62,6 +70,8 @@ else
         fi
         echo "[MIGRATION GOVERNANCE] Migrations completed successfully."
     fi
+else
+    echo "[MIGRATION GOVERNANCE] FAIL CLOSED: Startup migrations disabled for unrecognized environment '$ENVIRONMENT_LOWER'."
 fi
 
 # Start application

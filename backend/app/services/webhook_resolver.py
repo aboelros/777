@@ -1,19 +1,54 @@
 """Webhook project resolution service with strict multi-tenant deterministic binding."""
 
-from typing import Dict, Any, Optional, List, Set
+from typing import Optional, List, Set
 from uuid import UUID
 import structlog
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.tenant_session import TenantSession
 from app.domains.integrations.models import Integration, IntegrationStatus
 from app.services.webhook_domain import WebhookEvent
 
 logger = structlog.get_logger(__name__)
 
 
+def _extract_meta_target_ids(event: WebhookEvent) -> Set[str]:
+    raw = (event.raw_data or {}).get("entry", [{}])[0] if isinstance((event.raw_data or {}).get("entry"), list) and (event.raw_data or {}).get("entry") else {}
+    payload_ent = event.payload.get("entry", [{}])[0] if isinstance(event.payload.get("entry"), list) and event.payload.get("entry") else {}
+    msg_ent = raw.get("messaging", [{}])[0] if isinstance(raw.get("messaging"), list) and raw.get("messaging") else {}
+    return {
+        str(event.payload.get("page_id") or "").strip(),
+        str(raw.get("id") or "").strip(),
+        str(payload_ent.get("id") or "").strip(),
+        str(msg_ent.get("recipient", {}).get("id") or "").strip(),
+    } - {"", "None", "unknown"}
+
+
+def _canonical_identifiers(event: WebhookEvent) -> List[str]:
+    """Extract and canonicalize platform-specific lookup identifiers."""
+    if event.platform == "meta":
+        if event.channel == "whatsapp":
+            pid = str(event.payload.get("metadata", {}).get("phone_number_id") or "").strip()
+            return [pid] if pid and pid not in ("None", "unknown") else []
+        return sorted(_extract_meta_target_ids(event))
+    if event.platform == "wa_gateway":
+        sid = str(event.payload.get("session_id") or "").strip()
+        return [sid] if sid and sid not in ("None", "unknown") else []
+    if event.platform == "telegram":
+        tg_hash = str(event.payload.get("telegram_secret_hash") or "").strip().lower()
+        return [tg_hash] if len(tg_hash) == 64 else []
+    if event.platform == "shopify":
+        shop = str(event.payload.get("shop_domain") or "").strip().lower()
+        return [shop] if shop and shop not in ("none", "unknown") else []
+    if event.platform == "tiktok":
+        shop_id = str(event.payload.get("shop_id") or "").strip()
+        return [shop_id] if shop_id and shop_id not in ("None", "unknown") else []
+    return []
+
+
 class WebhookProjectResolver:
-    """Deterministically maps incoming webhook events to tenant projects."""
+    """Deterministically maps authenticated incoming webhook events to tenant projects."""
 
     def __init__(self, db: AsyncSession):
         self.db = db
@@ -21,224 +56,141 @@ class WebhookProjectResolver:
     async def resolve_project(
         self, event: WebhookEvent, explicit_project_id: Optional[UUID] = None
     ) -> Optional[str]:
-        """Find the tenant project ID deterministically or return None."""
-        if explicit_project_id:
-            return await self._resolve_explicit(explicit_project_id, event.channel)
-        handlers = {
-            "meta": self._resolve_meta,
-            "wa_gateway": self._resolve_wa_gateway,
-            "telegram": self._resolve_telegram,
-            "shopify": self._resolve_shopify
-        }
-        if event.platform in handlers:
-            return await handlers[event.platform](event)
-        logger.warning("No deterministic tenant mapping", platform=event.platform, event_id=event.event_id)
-        return None
+        if event.platform not in ("meta", "wa_gateway", "telegram", "shopify", "tiktok"):
+            logger.warning("No deterministic tenant mapping", platform=event.platform, event_id=event.event_id)
+            return None
 
-    async def _resolve_explicit(self, project_id: UUID, channel: str) -> Optional[str]:
-        query = select(Integration).where(
+        resolved_pid = await self._lookup_project_via_fn(event)
+        if explicit_project_id is not None:
+            if resolved_pid:
+                if str(explicit_project_id) != str(resolved_pid):
+                    logger.warning("Tenant project mismatch: payload differs from explicit project", explicit=str(explicit_project_id), resolved=resolved_pid)
+                    return None
+                await self._apply_post_resolution_updates(event, resolved_pid)
+                return resolved_pid
+            verified_pid = await self._verify_explicit_binding(explicit_project_id, event)
+            if verified_pid:
+                await self._apply_post_resolution_updates(event, verified_pid)
+            return verified_pid
+
+        if resolved_pid:
+            await self._apply_post_resolution_updates(event, resolved_pid)
+        return resolved_pid
+
+    async def _lookup_project_via_fn(self, event: WebhookEvent) -> Optional[str]:
+        """Resolve single active project via narrow SECURITY DEFINER discovery function."""
+        identifiers = _canonical_identifiers(event)
+        if not identifiers:
+            return None
+        res = await self.db.execute(
+            text("SELECT public.resolve_webhook_project_id(:platform, :channel, :identifiers)"),
+            {"platform": event.platform, "channel": event.channel, "identifiers": identifiers},
+        )
+        pid = res.scalar_one_or_none()
+        if not pid:
+            return None
+        if event.platform == "wa_gateway":
+            meta_proj = event.payload.get("project_id")
+            if meta_proj and str(pid) != str(meta_proj):
+                return None
+        return str(pid)
+
+    async def _verify_explicit_binding(self, project_id: UUID, event: WebhookEvent) -> Optional[str]:
+        """Verify explicit_project_id owns an exact unique CONNECTED integration matching canonical identifiers."""
+        identifiers = set(_canonical_identifiers(event))
+        if not identifiers:
+            return None
+        tenant_db = TenantSession(self.db, project_id)
+        providers = [event.channel, event.platform]
+        if event.platform == "meta" and event.channel == "instagram":
+            providers = ["instagram", "facebook", "meta"]
+        elif event.platform == "wa_gateway":
+            providers = ["whatsapp"]
+        allowed_statuses = (
+            [IntegrationStatus.CONNECTED, IntegrationStatus.PENDING]
+            if event.platform == "wa_gateway"
+            else [IntegrationStatus.CONNECTED]
+        )
+        q = select(Integration).where(
             Integration.project_id == project_id,
-            Integration.provider == channel,
-            Integration.status == IntegrationStatus.CONNECTED
+            Integration.provider.in_(providers),
+            Integration.status.in_(allowed_statuses),
         )
-        result = await self.db.execute(query)
+        result = await tenant_db.execute(q)
         integrations = result.scalars().all()
-        if integrations:
-            return str(project_id)
-        logger.warning("No connected integration found for explicit project", project_id=str(project_id), channel=channel)
-        return None
-
-    async def _resolve_meta(self, event: WebhookEvent) -> Optional[str]:
-        meta_handlers = {
-            "whatsapp": self._resolve_meta_whatsapp,
-            "instagram": self._resolve_meta_instagram,
-            "facebook": self._resolve_meta_facebook
-        }
-        handler = meta_handlers.get(event.channel)
-        return await handler(event) if handler else None
-
-    async def _resolve_meta_whatsapp(self, event: WebhookEvent) -> Optional[str]:
-        phone_id = event.payload.get("metadata", {}).get("phone_number_id")
-        if not phone_id:
+        if not integrations:
             return None
 
-        query = select(Integration).where(
-            Integration.provider == "whatsapp",
-            Integration.status == IntegrationStatus.CONNECTED
-        )
-        result = await self.db.execute(query)
-        matched_projects: List[UUID] = []
-        for it in result.scalars().all():
-            cfg = it.config or {}
-            ext = it.extra_data or {}
-            stored_phone = str(ext.get("phone_number_id") or cfg.get("phone_number_id") or "")
-            if stored_phone == str(phone_id):
-                matched_projects.append(it.project_id)
-
-        return self._deduplicate_match(matched_projects, f"phone_number_id {phone_id}")
-
-    async def _resolve_meta_instagram(self, event: WebhookEvent) -> Optional[str]:
-        raw_entry = (event.raw_data or {}).get("entry", [{}])[0] if isinstance((event.raw_data or {}).get("entry"), list) and (event.raw_data or {}).get("entry") else {}
-        payload_entry = event.payload.get("entry", [{}])[0] if isinstance(event.payload.get("entry"), list) and event.payload.get("entry") else {}
-        messaging_entry = raw_entry.get("messaging", [{}])[0] if isinstance(raw_entry.get("messaging"), list) and raw_entry.get("messaging") else {}
-
-        target_ids = {
-            str(event.payload.get("page_id") or "").strip(),
-            str(raw_entry.get("id") or "").strip(),
-            str(payload_entry.get("id") or "").strip(),
-            str(messaging_entry.get("recipient", {}).get("id") or "").strip()
-        } - {"", "None", "unknown"}
-
-        if not target_ids:
-            return None
-
-        query = select(Integration).where(
-            Integration.provider.in_(["instagram", "facebook", "meta"]),
-            Integration.status == IntegrationStatus.CONNECTED
-        )
-        result = await self.db.execute(query)
-        integrations = result.scalars().all()
-        matched_projects: List[UUID] = []
+        matched = 0
         for it in integrations:
-            cfg = it.config or {}
-            ext = it.extra_data or {}
-            links = [str(x) for x in (cfg.get("linked_account_ids") or []) if x]
-            links += [str(x) for x in (ext.get("linked_account_ids") or []) if x]
-            stored_ids = {
-                str(cfg.get("instagram_business_account_id") or "").strip(),
-                str(ext.get("instagram_business_account_id") or "").strip(),
-                str(cfg.get("page_id") or "").strip(),
-                str(ext.get("page_id") or "").strip(),
-                *links
-            } - {"", "None"}
-            if target_ids & stored_ids:
-                matched_projects.append(it.project_id)
+            cfg, ext = it.config or {}, it.extra_data or {}
+            if event.platform == "telegram":
+                import hmac
+                stored_hash = str(cfg.get("webhook_secret_hash") or "").strip().lower()
+                if len(stored_hash) == 64 and any(hmac.compare_digest(stored_hash, ident) for ident in identifiers):
+                    matched += 1
+            elif event.platform == "shopify":
+                stored_shop = str(cfg.get("shop_domain") or "").strip().lower()
+                if stored_shop and stored_shop in identifiers:
+                    matched += 1
+            elif event.platform == "tiktok":
+                stored_ids = {str(cfg.get("shop_id") or "").strip(), str(ext.get("shop_id") or "").strip()} - {"", "None"}
+                if identifiers & stored_ids:
+                    matched += 1
+            elif event.platform == "wa_gateway":
+                if any(self._matches_wa_gateway_session(it, sid) for sid in identifiers):
+                    matched += 1
+            elif event.platform == "meta":
+                links = [str(x).strip() for x in (cfg.get("linked_account_ids") or []) if x] + [
+                    str(x).strip() for x in (ext.get("linked_account_ids") or []) if x
+                ]
+                stored = {
+                    str(cfg.get("page_id") or "").strip(),
+                    str(ext.get("page_id") or "").strip(),
+                    str(cfg.get("phone_number_id") or "").strip(),
+                    str(ext.get("phone_number_id") or "").strip(),
+                    str(cfg.get("instagram_business_account_id") or "").strip(),
+                    str(ext.get("instagram_business_account_id") or "").strip(),
+                    *links,
+                } - {"", "None"}
+                if identifiers & stored:
+                    matched += 1
+        return str(project_id) if matched == 1 else None
 
-        res = self._deduplicate_match(matched_projects, f"instagram targets {target_ids}")
-        if res:
-            return res
-
-        # Fallback: prefer projects with active access token
-        auth_projs = list({it.project_id for it in integrations if (it.config or {}).get("access_token")})
-        if len(auth_projs) == 1:
-            logger.info("Fallback matched single authenticated Meta project", project_id=str(auth_projs[0]))
-            return str(auth_projs[0])
-
-        candidate_projects = list({it.project_id for it in integrations})
-        if len(candidate_projects) == 1:
-            logger.info("Fallback matched single connected Meta integration", project_id=str(candidate_projects[0]))
-            return str(candidate_projects[0])
-
-        return None
-
-    async def _resolve_meta_facebook(self, event: WebhookEvent) -> Optional[str]:
-        raw_entry = (event.raw_data or {}).get("entry", [{}])[0] if isinstance((event.raw_data or {}).get("entry"), list) and (event.raw_data or {}).get("entry") else {}
-        payload_entry = event.payload.get("entry", [{}])[0] if isinstance(event.payload.get("entry"), list) and event.payload.get("entry") else {}
-        messaging_entry = raw_entry.get("messaging", [{}])[0] if isinstance(raw_entry.get("messaging"), list) and raw_entry.get("messaging") else {}
-
-        target_ids = {
-            str(event.payload.get("page_id") or "").strip(),
-            str(raw_entry.get("id") or "").strip(),
-            str(payload_entry.get("id") or "").strip(),
-            str(messaging_entry.get("recipient", {}).get("id") or "").strip()
-        } - {"", "None", "unknown"}
-
-        if not target_ids:
-            return None
-
-        query = select(Integration).where(
-            Integration.provider.in_(["facebook", "meta"]),
-            Integration.status == IntegrationStatus.CONNECTED
+    @staticmethod
+    def _matches_wa_gateway_session(integration: Integration, session_id: str) -> bool:
+        ext, cfg = integration.extra_data or {}, integration.config or {}
+        stored_sess = str(ext.get("session_id") or cfg.get("session_id") or integration.id).strip()
+        is_baileys = (
+            ext.get("provider") in ("wa_gateway", "baileys", "go_whatsapp")
+            or cfg.get("whatsapp_provider") in ("wa_gateway", "baileys", "go_whatsapp")
         )
-        result = await self.db.execute(query)
-        matched_projects: List[UUID] = []
-        for it in result.scalars().all():
-            cfg = it.config or {}
-            ext = it.extra_data or {}
-            stored_ids = {
-                str(cfg.get("page_id") or "").strip(),
-                str(ext.get("page_id") or "").strip()
-            } - {"", "None"}
-            if target_ids & stored_ids:
-                matched_projects.append(it.project_id)
+        return is_baileys and stored_sess == session_id
 
-        return self._deduplicate_match(matched_projects, f"facebook targets {target_ids}")
+    async def _apply_post_resolution_updates(self, event: WebhookEvent, project_id: str) -> None:
+        if event.platform == "wa_gateway" and event.payload.get("status") == "connected":
+            await self.mark_wa_gateway_connected(event, project_id)
 
-    async def _resolve_wa_gateway(self, event: WebhookEvent) -> Optional[str]:
+    async def mark_wa_gateway_connected(self, event: WebhookEvent, project_id: str) -> None:
+        """Persist CONNECTED status for a resolved WA-Gateway integration."""
         session_id = str(event.payload.get("session_id") or "").strip()
         if not session_id:
-            return None
-
-        meta_project = event.payload.get("project_id")
-        status_update = event.payload.get("status")
-
-        query = select(Integration).where(
+            return
+        tenant_db = TenantSession(self.db, project_id)
+        q = select(Integration).where(
+            Integration.project_id == UUID(str(project_id)),
             Integration.provider == "whatsapp",
-            Integration.status.in_([IntegrationStatus.CONNECTED, IntegrationStatus.PENDING])
+            Integration.status.in_([IntegrationStatus.CONNECTED, IntegrationStatus.PENDING]),
         )
-        result = await self.db.execute(query)
-        matched_projects: List[UUID] = []
-        for it in result.scalars().all():
-            ext = it.extra_data or {}
-            cfg = it.config or {}
-            stored_session = str(ext.get("session_id") or cfg.get("session_id") or it.id).strip()
-            is_baileys = (
-                ext.get("provider") in ("wa_gateway", "baileys", "go_whatsapp")
-                or cfg.get("whatsapp_provider") in ("wa_gateway", "baileys", "go_whatsapp")
-            )
-            if is_baileys and stored_session == session_id:
-                if meta_project and str(it.project_id) != str(meta_project):
-                    logger.warning("Session cross-tenant project mismatch", session_id=session_id, meta=meta_project, it=it.project_id)
-                    continue
-                if status_update == "connected":
-                    it.status = IntegrationStatus.CONNECTED
-                    ext["qr_url"] = None
-                    ext["last_status"] = "connected"
-                    it.extra_data = ext
-                    await self.db.commit()
-                matched_projects.append(it.project_id)
-
-        return self._deduplicate_match(matched_projects, f"session_id {session_id}")
-
-    async def _resolve_telegram(self, event: WebhookEvent) -> Optional[str]:
-        bot_username = str(event.payload.get("bot_username") or "").strip().lower()
-        query = select(Integration).where(
-            Integration.provider == "telegram",
-            Integration.status == IntegrationStatus.CONNECTED
-        )
-        result = await self.db.execute(query)
-        matched_projects: List[UUID] = []
-        for it in result.scalars().all():
-            cfg = it.config or {}
-            if bot_username and str(cfg.get("bot_username") or "").strip().lower() == bot_username:
-                matched_projects.append(it.project_id)
-
-        return self._deduplicate_match(matched_projects, f"telegram {bot_username}")
-
-    async def _resolve_shopify(self, event: WebhookEvent) -> Optional[str]:
-        shop_domain = str(event.payload.get("shop_domain") or "").strip().lower()
-        if not shop_domain:
-            return None
-
-        query = select(Integration).where(
-            Integration.provider == "shopify",
-            Integration.status == IntegrationStatus.CONNECTED
-        )
-        result = await self.db.execute(query)
-        matched_projects: List[UUID] = []
-        for it in result.scalars().all():
-            cfg = it.config or {}
-            if str(cfg.get("shop_domain") or "").strip().lower() == shop_domain:
-                matched_projects.append(it.project_id)
-
-        return self._deduplicate_match(matched_projects, f"shopify domain {shop_domain}")
-
-    def _deduplicate_match(self, matched_projects: List[UUID], identifier: str) -> Optional[str]:
-        unique = list(dict.fromkeys(matched_projects))
-        if len(unique) == 1:
-            return str(unique[0])
-        if len(unique) > 1:
-            logger.error("Ambiguous mapping: Multiple projects match identifier", identifier=identifier, count=len(unique))
-            return None
-        logger.warning("No matching project found for identifier", identifier=identifier)
-        return None
+        res = await tenant_db.execute(q)
+        updated = False
+        for it in res.scalars().all():
+            if self._matches_wa_gateway_session(it, session_id):
+                ext = dict(it.extra_data or {})
+                it.status = IntegrationStatus.CONNECTED
+                ext["qr_url"] = None
+                ext["last_status"] = "connected"
+                it.extra_data = ext
+                updated = True
+        if updated:
+            await tenant_db.commit()

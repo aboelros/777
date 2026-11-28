@@ -13,27 +13,7 @@ from .db_identity import (
     are_same_physical_target,
     assert_not_production_target,
 )
-
-
-def detect_test_execution() -> Tuple[bool, str]:
-    """
-    Detect whether test execution is active across multiple indicators.
-    Returns (is_active, indicator_reason).
-    """
-    if settings.TESTING:
-        return True, "settings.TESTING is True"
-    if settings.TESTING_MODE:
-        return True, "settings.TESTING_MODE is True"
-    env_testing = os.getenv("TESTING", "").strip().lower()
-    if env_testing in ("true", "1", "yes"):
-        return True, "TESTING environment variable is set"
-    if "PYTEST_CURRENT_TEST" in os.environ:
-        return True, "PYTEST_CURRENT_TEST environment variable is set"
-    if "pytest" in sys.modules:
-        return True, "'pytest' module is loaded in sys.modules"
-    if any("pytest" in os.path.basename(arg).lower() for arg in sys.argv):
-        return True, "pytest detected in command line arguments"
-    return False, "Not in test mode"
+from .test_detection import detect_test_execution
 
 
 def validate_test_database_isolation(
@@ -48,14 +28,13 @@ def validate_test_database_isolation(
     # Guard 1 (Case 8): Test mode against production configuration
     if settings_obj.is_production:
         if is_test_active or settings_obj.TESTING or settings_obj.TESTING_MODE:
-            raise RuntimeError(
-                "FAIL CLOSED: Test mode is strictly prohibited in production environment."
-            )
+            raise RuntimeError("FAIL CLOSED: Test mode is strictly prohibited in production environment.")
         return settings_obj.DATABASE_URL
 
-    # Guard 2 (Case 7): Non-test execution safely returns DATABASE_URL
+    # Guard 2 (Case 7): Non-test execution safely delegates to runtime URL resolver
     if not is_test_active:
-        return settings_obj.DATABASE_URL
+        from .runtime_url_resolver import resolve_runtime_database_url
+        return resolve_runtime_database_url(settings_obj, False, test_reason)
 
     # Test mode is active: verify explicit test flags
     is_explicit_test_flag = settings_obj.TESTING or (os.getenv("TESTING", "").strip().lower() in ("true", "1", "yes"))
@@ -87,14 +66,12 @@ def validate_test_database_isolation(
         for u in settings_obj.ALLOWED_TEST_DATABASE_URLS:
             if u and isinstance(u, str) and u.strip():
                 approved_urls.append(u.strip())
-
     if not approved_urls:
         raise RuntimeError(
             "FAIL CLOSED: No approved test database identities configured "
             "(APPROVED_TEST_DATABASE_URL or ALLOWED_TEST_DATABASE_URLS required). "
             "Full-identity authorization is required before running tests."
         )
-
     # Guard 5 (Case 6): Parse and normalize identities (fails closed on malformed/ambiguous URLs)
     test_id = normalize_db_identity(settings_obj.TEST_DATABASE_URL, "TEST_DATABASE_URL")
     dev_id = normalize_db_identity(settings_obj.DATABASE_URL, "DATABASE_URL")
@@ -193,9 +170,7 @@ def validate_test_database_isolation(
 
 
 def resolve_active_database_url(settings_obj=None) -> str:
-    """
-    Entry point invoked by database.py to determine and validate the active database URL.
-    """
+    """Entry point invoked by database.py to validate active database URL."""
     if settings_obj is None:
         from .config import get_settings
         settings_obj = get_settings()
@@ -239,5 +214,35 @@ def resolve_alembic_database_url(
             test_reason = detected_reason
     elif test_reason is None:
         test_reason = "Explicitly provided is_test_active flag"
+
+    if is_test_active:
+        return validate_test_database_isolation(settings_obj, is_test_active, test_reason)
+
+    # Online Staging / Production / Standalone migration execution
+    migration_url = os.getenv("MIGRATION_DATABASE_URL") or getattr(settings_obj, "MIGRATION_DATABASE_URL", None)
+    if migration_url:
+        migration_url = migration_url.strip()
+        if migration_url.startswith("postgres://"):
+            migration_url = migration_url.replace("postgres://", "postgresql+asyncpg://", 1)
+        elif migration_url.startswith("postgresql://") and "postgresql+asyncpg://" not in migration_url:
+            migration_url = migration_url.replace("postgresql://", "postgresql+asyncpg://", 1)
+
+        mig_id = normalize_db_identity(migration_url, "MIGRATION_DATABASE_URL")
+        env_name = (settings_obj.ENVIRONMENT or "").lower()
+        if not settings_obj.is_production and env_name != "production":
+            assert_not_production_target(migration_url, mig_id, "MIGRATION_DATABASE_URL")
+
+        if mig_id.port == 6543:
+            raise RuntimeError(
+                "FAIL CLOSED: MIGRATION_DATABASE_URL targets port 6543 (transaction pooler). "
+                "Alembic migrations require direct session mode (port 5432)."
+            )
+        return migration_url
+
+    env_name = (settings_obj.ENVIRONMENT or "").strip().lower()
+    if settings_obj.is_production or env_name in ("production", "prod", "staging", "pilot"):
+        raise RuntimeError(
+            f"FAIL CLOSED: MIGRATION_DATABASE_URL is required for Alembic migrations in {env_name or 'protected'}."
+        )
 
     return validate_test_database_isolation(settings_obj, is_test_active, test_reason)

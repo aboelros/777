@@ -165,9 +165,15 @@ class Settings(BaseSettings):
             return generated_key
         return v
 
+    # Dedicated Application Runtime Database (Least-privilege automio_app role)
+    APP_DATABASE_URL: Optional[str] = Field(default=None)
+
     # Database - Single Database (simplified)
     DATABASE_URL: str = Field(default="")
-    
+
+    # Dedicated Scheduler Database (Port 6543, least-privilege discovery)
+    SCHEDULER_DATABASE_URL: Optional[str] = Field(default=None)
+
     # Dedicated Image Storage Database
     IMAGE_STORAGE_DATABASE_URL: Optional[str] = Field(default=None)
     TEST_IMAGE_STORAGE_DATABASE_URL: Optional[str] = Field(default=None)
@@ -192,6 +198,21 @@ class Settings(BaseSettings):
     DB_MAX_OVERFLOW: int = 0
     DB_ECHO: bool = False
     
+    @validator("APP_DATABASE_URL", pre=True)
+    def convert_app_database_url(cls, v):
+        """Normalize APP_DATABASE_URL to postgresql+asyncpg:// format."""
+        if not v:
+            import os
+            v = os.getenv("APP_DATABASE_URL")
+        if not v:
+            return None
+        v = str(v).strip()
+        if v.startswith("postgres://"):
+            v = v.replace("postgres://", "postgresql+asyncpg://", 1)
+        elif v.startswith("postgresql://") and "postgresql+asyncpg://" not in v:
+            v = v.replace("postgresql://", "postgresql+asyncpg://", 1)
+        return v
+
     @validator("DATABASE_URL", pre=True)
     def convert_database_url(cls, v, values):
         """Convert postgres:// to postgresql+asyncpg:// and handle empty values."""
@@ -203,10 +224,12 @@ class Settings(BaseSettings):
             v = os.getenv("DATABASE_URL") or os.getenv("APP_DATABASE_URL")
             
         if not v:
-            is_prod = (values.get("ENVIRONMENT") or "").lower() == "production"
-            if is_prod:
-                raise ValueError("DATABASE_URL is REQUIRED in production!")
-            return "postgresql+asyncpg://aisales:changeme@localhost:5432/aisales"
+            env = (values.get("ENVIRONMENT") or "").strip().lower()
+            if env in ("production", "prod", "staging", "pilot"):
+                raise ValueError(
+                    "DATABASE_URL is REQUIRED in pilot, staging, and production!"
+                )
+            return ""
         
         # Handle Railway/Render postgres:// URLs
         if v.startswith("postgres://"):
@@ -327,6 +350,7 @@ class Settings(BaseSettings):
     # TikTok
     TIKTOK_APP_KEY: Optional[str] = None
     TIKTOK_APP_SECRET: Optional[str] = None
+    TIKTOK_CLIENT_SECRET: Optional[str] = None
     
     # Discord
     DISCORD_PUBLIC_KEY: Optional[str] = None

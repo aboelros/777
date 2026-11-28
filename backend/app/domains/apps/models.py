@@ -4,9 +4,10 @@ from sqlalchemy import (
     Column, String, Boolean, DateTime, ForeignKey, Index
 )
 from sqlalchemy.dialects.postgresql import UUID, JSONB
-from sqlalchemy.orm import relationship
+from sqlalchemy.orm import relationship, deferred
 from sqlalchemy.sql import func
 from app.core.database import Base
+from app.domains.auth.models import User
 
 class DeveloperApp(Base):
     """Third-party application registered on the platform."""
@@ -21,7 +22,7 @@ class DeveloperApp(Base):
     
     # Simple API Key authentication for the MVP
     api_key = Column(String(255), nullable=False, unique=True, index=True)
-    api_secret = Column(String(255), nullable=False)
+    api_secret = deferred(Column(String(255), nullable=False))
     
     is_active = Column(Boolean, default=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
@@ -30,6 +31,9 @@ class DeveloperApp(Base):
     # Relationships
     developer = relationship("User")
     installations = relationship("AppInstallation", back_populates="app", cascade="all, delete-orphan")
+
+    def __repr__(self) -> str:
+        return f"<DeveloperApp id={self.id} name={self.name!r} is_active={self.is_active}>"
 
 
 class AppInstallation(Base):

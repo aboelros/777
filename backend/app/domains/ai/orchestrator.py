@@ -215,19 +215,29 @@ class AIOrchestrator:
                 await self._send_action(customer_id, "mark_seen", channel, project_id=project_id)
                 await self._send_action(customer_id, "typing_on", channel, project_id=project_id)
 
-            # Check for /reset command
+            # Check for /reset command (routed through scoped system-control path, never arbitrary AI send)
             if message_content.strip().lower() == "/reset":
-                logger.info("Reset command received")
-                # Return immediate response
-                await self._send_whatsapp_message(
+                logger.info("Reset command received", customer_id=str(customer_id), project_id=str(context.project_id))
+                send_res = await self._send_system_control_message(
                     customer_id=customer_id,
-                    message="🔄 Conversation reset. How can I help you today?",
-                    project_id=project_id
+                    control_type="reset_confirmation",
+                    channel=channel,
+                    project_id=context.project_id,
+                    external_id=external_id,
+                    expected_takeover_version=getattr(self, "_turn_takeover_version", None),
                 )
+                if send_res.get("status") == "duplicate_ignored":
+                    return {"status": "duplicate_ignored", "response": "Conversation reset.", "action": "reset"}
+                if send_res.get("status") != "success":
+                    return {
+                        "status": "error",
+                        "message": send_res.get("message", "Reset confirmation delivery failed"),
+                        "action": "reset",
+                    }
                 return {
                     "status": "success",
                     "response": "Conversation reset.",
-                    "action": "reset"
+                    "action": "reset",
                 }
 
             # Check if message is a greeting -> Clear history to start fresh
@@ -530,15 +540,33 @@ DO NOT repeat the previous text. Just give the answer.
                     comment_id=external_id if media_type == "comment" else None
                 )
             
-            # Send images
-            for url in image_urls:
-                logger.info(f"Sending image: {url}")
-                await self._send_whatsapp_media(
-                    customer_id=customer_id,
-                    media_url=url,
-                    media_type="image",
-                    project_id=project_id
+            # Fast break on aborted send (takeover or claim authorization rejection)
+            if send_result.get("status") == "aborted":
+                logger.warning(
+                    "Message send aborted, cancelling media dispatch",
+                    reason=send_result.get("reason"),
+                    customer_id=str(customer_id)
                 )
+                return {
+                    "response": ai_text,
+                    "status": "aborted",
+                    "reason": send_result.get("reason"),
+                    "message": send_result.get("message"),
+                    "language": detected_language
+                }
+
+            # Send images (WhatsApp only)
+            if channel == "whatsapp":
+                for url in image_urls:
+                    logger.info(f"Sending image: {url}")
+                    media_res = await self._send_whatsapp_media(
+                        customer_id=customer_id,
+                        media_url=url,
+                        media_type="image",
+                        project_id=project_id
+                    )
+                    if isinstance(media_res, dict) and media_res.get("status") == "error":
+                        logger.warning("Failed to send WhatsApp media", url=url, error=media_res.get("message"))
             
             if send_result.get("status") == "error":
                 logger.error(
@@ -767,63 +795,19 @@ DO NOT repeat the previous text. Just give the answer.
         customer_email: Optional[str] = None,
         notes: Optional[str] = None
     ) -> Dict[str, Any]:
-        """Create a new order."""
-        try:
-            import random
-            
-            # Calculate total
-            total_amount = sum(item.get("price", 0) * item.get("quantity", 1) for item in items)
-            
-            # Generate external_id
-            external_id = f"AI-{datetime.now().strftime('%Y%m%d')}-{random.randint(1000, 9999)}"
-            
-            # Build customer data
-            customer_data = {
-                "name": customer_name or "Unknown",
-                "phone": customer_phone,
-                "email": customer_email,
-                "address": shipping_address
-            }
-            
-            new_order = Order(
-                project_id=project_id,
-                customer_id=customer_id,
-                external_id=external_id,
-                provider="ai_agent",
-                status="pending",
-                customer=customer_data,
-                items=items,
-                total=total_amount,
-                currency="USD",  # Default, should come from project settings
-                extra_data={"notes": notes} if notes else {},
-                order_date=datetime.utcnow()
-            )
-            
-            self.db.add(new_order)
-            await self.db.commit()
-            await self.db.refresh(new_order)
-            
-            logger.info(
-                "Order created by AI",
-                order_id=str(new_order.id),
-                external_id=external_id,
-                customer_id=str(customer_id),
-                total=total_amount
-            )
-            
-            return {
-                "status": "success",
-                "order_id": str(new_order.id),
-                "external_id": external_id,
-                "total": total_amount,
-                "currency": "USD",
-                "message": f"Order #{external_id} created successfully",
-                "final_response_template": f"✅ تم إنشاء الطلب #{external_id} بنجاح!\n\n💰 المجموع: ${total_amount}\n📦 الحالة: قيد المعالجة\n\nسأبقيك على اطلاع بأي تحديثات!"
-            }
-        except Exception as e:
-            await self.db.rollback()
-            logger.error("Failed to create order", error=str(e))
-            return {"status": "error", "message": str(e)}
+        """Create a new order enforced with authoritative Decimal pricing and inventory accounting."""
+        from app.domains.ai.tools.service_order_integrity import OrderIntegrityService
+        return await OrderIntegrityService.create_verified_order(
+            session=self.db,
+            project_id=project_id,
+            customer_id=customer_id,
+            raw_items=items,
+            shipping_address=shipping_address,
+            customer_name=customer_name,
+            customer_phone=customer_phone,
+            customer_email=customer_email,
+            notes=notes
+        )
 
     async def _check_inventory(
         self,
@@ -989,6 +973,19 @@ DO NOT repeat the previous text. Just give the answer.
     
 
     
+    @staticmethod
+    def _extract_provider_message_id(result: Any) -> Optional[str]:
+        """Extract external provider message ID across Meta, Baileys, and Telegram envelopes."""
+        if not isinstance(result, dict):
+            return None
+        raw = result.get("id") or result.get("message_id")
+        if raw is None and isinstance(result.get("result"), dict):
+            raw = result["result"].get("message_id") or result["result"].get("id")
+        if raw is None:
+            return None
+        clean = str(raw).strip()
+        return clean or None
+
     async def _send_message(
         self,
         customer_id: UUID,
@@ -997,7 +994,9 @@ DO NOT repeat the previous text. Just give the answer.
         project_id: Optional[UUID] = None,
         existing_message_id: Optional[UUID] = None,
         quick_replies: Optional[List[Dict[str, str]]] = None,
-        comment_id: Optional[str] = None
+        comment_id: Optional[str] = None,
+        source_message_id: Optional[UUID] = None,
+        dispatch_intent_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Send message via appropriate integration."""
         client = self.integration_clients.get(channel)
@@ -1093,7 +1092,8 @@ DO NOT repeat the previous text. Just give the answer.
             if channel in ["instagram", "facebook", "whatsapp"]:
                 provider = "meta"
 
-            outbound_msg_id = result.get("id") or result.get("message_id")
+            outbound_msg_id = self._extract_provider_message_id(result)
+            saved_outbound_id: Optional[UUID] = existing_message_id
 
             if existing_message_id:
                 # Update existing record
@@ -1108,6 +1108,15 @@ DO NOT repeat the previous text. Just give the answer.
                     db_msg.platform = channel
                 await self.db.commit()
             else:
+                trace_meta = {
+                    k: v
+                    for k, v in {
+                        "dispatch_intent_id": dispatch_intent_id,
+                        "source_message_id": str(source_message_id) if source_message_id else None,
+                        "provider_message_id": outbound_msg_id,
+                    }.items()
+                    if v is not None
+                }
                 # Create duplicate-safe record
                 new_message = Message(
                     customer_id=customer_id,
@@ -1117,11 +1126,15 @@ DO NOT repeat the previous text. Just give the answer.
                     platform=channel,
                     provider=provider,
                     external_id=outbound_msg_id,
+                    sender={"type": "ai_assistant"},
+                    extra_data=trace_meta,
                     status="sent",
+                    sent_at=datetime.utcnow(),
                     created_at=datetime.utcnow()
                 )
                 self.db.add(new_message)
                 await self.db.commit()
+                saved_outbound_id = getattr(new_message, "id", None)
             
             logger.info("Message sent successfully", 
                        customer_id=str(customer_id), 
@@ -1145,7 +1158,12 @@ DO NOT repeat the previous text. Just give the answer.
             except Exception as ws_err:
                 logger.warning("WebSocket outbound broadcast failed", error=str(ws_err))
             
-            return {"status": "success", "id": outbound_msg_id}
+            return {
+                "status": "success",
+                "id": outbound_msg_id,
+                "provider_message_id": outbound_msg_id,
+                "outbound_message_id": str(saved_outbound_id) if saved_outbound_id else None,
+            }
             
         except Exception as e:
             logger.error("Failed to send message", 
@@ -1775,7 +1793,103 @@ Respond in JSON format."""
         except Exception as e:
             logger.error("Sentiment analysis failed", error=str(e))
             return {"status": "error", "message": str(e)}
-    
+
+    SYSTEM_CONTROL_TEMPLATES: Dict[str, str] = {
+        "reset_confirmation": "🔄 Conversation reset. How can I help you today?",
+    }
+
+    async def _send_system_control_message(
+        self,
+        customer_id: UUID,
+        control_type: str,
+        channel: str,
+        project_id: UUID,
+        external_id: Optional[str] = None,
+        expected_takeover_version: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """Scoped, auditable outbound delivery for allowlisted system control responses."""
+        template_text = self.SYSTEM_CONTROL_TEMPLATES.get(control_type)
+        if not template_text:
+            return {"status": "error", "message": f"Forbidden system control type: {control_type}"}
+
+        try:
+            from app.domains.customers.repository import CustomerProfileRepository
+            from app.domains.integrations.repository import IntegrationRepository
+            from app.domains.messages.models import Message, MessageDirection
+
+            context = self._resolve_context(project_id)
+            customer = await CustomerProfileRepository(self.db).get_profile_by_context(context, customer_id)
+            if not customer or str(customer.project_id) != str(context.project_id):
+                return {"status": "error", "message": "Customer not found or cross-tenant access denied"}
+            if not customer.ai_enabled:
+                return {"status": "ai_disabled", "message": "Human takeover active"}
+
+            current_version = int((customer.extra_data or {}).get("takeover_version", 1))
+            if expected_takeover_version is not None and current_version != int(expected_takeover_version):
+                return {"status": "aborted", "message": f"takeover_version_superseded: expected={expected_takeover_version} db={current_version}"}
+
+            idem_key = f"{context.project_id}:{customer_id}:{external_id}:{control_type}" if external_id else None
+            if idem_key:
+                dup_stmt = select(Message).where(
+                    Message.project_id == context.project_id,
+                    Message.customer_id == customer_id,
+                    Message.direction == MessageDirection.OUTBOUND,
+                    Message.extra_data.contains({"system_control_idempotency_key": idem_key}),
+                )
+                existing_sys = (await self.db.execute(dup_stmt)).scalar_one_or_none()
+                if isinstance(existing_sys, Message):
+                    return {"status": "duplicate_ignored", "id": existing_sys.external_id}
+
+            integration = await IntegrationRepository(self.db).get_by_provider(context.project_id, channel if channel != "whatsapp" else "whatsapp")
+            if integration is not None and str(integration.project_id) != str(context.project_id):
+                return {"status": "error", "message": "Cross-tenant integration rejected"}
+
+            provider_msg_id: Optional[str] = None
+            client = self.integration_clients.get(channel)
+            if client:
+                platform_id = (customer.platform_accounts or {}).get(channel) or customer.customer_id
+                result = await client.send_message(platform_id, template_text)
+                if not isinstance(result, dict) or result.get("status") == "error":
+                    return {"status": "error", "message": (result or {}).get("message", "Provider send failed")}
+                provider_msg_id = result.get("id") or result.get("message_id")
+            elif channel == "whatsapp":
+                if not integration or integration.status != "connected":
+                    return {"status": "error", "message": "No connected WhatsApp integration"}
+                session_id = (integration.extra_data or {}).get("session_id")
+                if not session_id or not customer.phone:
+                    return {"status": "error", "message": "Missing WhatsApp session_id or customer phone"}
+                from app.services.integrations.whatsapp_gateway_service import WhatsAppGatewayService
+                from app.core.config import settings
+                target_to = WhatsAppGatewayService.normalize_jid(customer.phone)
+                if not target_to:
+                    return {"status": "error", "message": "Invalid destination JID"}
+                gw = WhatsAppGatewayService(
+                    base_url=(integration.config or {}).get("base_url") or settings.WA_GATEWAY_BASE_URL or "",
+                    api_key=(integration.config or {}).get("api_key") or settings.WA_GATEWAY_API_KEY or "",
+                )
+                result = await gw.send_text_message(session_id=session_id, to=target_to, text=template_text)
+                if not isinstance(result, dict) or result.get("status") == "error":
+                    return {"status": "error", "message": (result or {}).get("message", "Gateway send failed")}
+                provider_msg_id = result.get("id") or result.get("message_id")
+            else:
+                return {"status": "error", "message": f"Channel {channel} not connected"}
+
+            provider = "meta" if channel in ["instagram", "facebook", "whatsapp"] else channel
+            self.db.add(Message(
+                project_id=context.project_id, customer_id=customer_id, direction=MessageDirection.OUTBOUND,
+                platform=channel, provider=provider, external_id=provider_msg_id, content=template_text,
+                status="sent", extra_data={
+                    "system_control": True, "control_type": control_type,
+                    "system_control_idempotency_key": idem_key, "takeover_version": current_version,
+                },
+            ))
+            await self.db.commit()
+            logger.info("System control message dispatched", control_type=control_type, project_id=str(context.project_id), customer_id=str(customer_id), takeover_version=current_version)
+            return {"status": "success", "id": provider_msg_id}
+        except Exception as exc:
+            logger.error("System control send failed", control_type=control_type, customer_id=str(customer_id), error=str(exc))
+            return {"status": "error", "message": str(exc)}
+
     async def _send_whatsapp_message(
         self,
         customer_id: UUID,
@@ -2011,56 +2125,46 @@ Respond in JSON format."""
             
             from app.core.config import settings
             
-            base_url = integration.config.get("base_url")
+            base_url = integration.config.get("base_url") or settings.WA_GATEWAY_BASE_URL
+            api_key = integration.config.get("api_key") or settings.WA_GATEWAY_API_KEY
             if not base_url:
-                base_url = settings.WA_GATEWAY_BASE_URL
-                
-            api_key = integration.config.get("api_key")
-            if not api_key:
-                api_key = settings.WA_GATEWAY_API_KEY
-            
+                logger.error("No base_url in integration config or environment", integration_id=str(integration.id))
+                return {"status": "error", "message": "No gateway URL configured"}
+
             gateway = WhatsAppGatewayService(
-                base_url=base_url or "",
+                base_url=base_url,
                 api_key=api_key or ""
             )
-            
-            # Ensure phone number has suffix if required (try adding it)
-            to_number = customer.phone
-            if "@" not in to_number:
-                # Check for LID length (15 digits)
-                digits_only = ''.join(filter(str.isdigit, to_number))
-                if len(digits_only) == 15:
-                    # Send RAW for LIDs
-                    pass
-                else:
-                    to_number = f"{to_number}@s.whatsapp.net"
-            
+
+            target_to = WhatsAppGatewayService.normalize_jid(customer.phone)
+            if not target_to:
+                logger.error("Cannot send media: Invalid destination JID", original=customer.phone)
+                return {"status": "error", "message": "Invalid destination JID"}
+
             logger.info(
                 "Sending WhatsApp media",
                 session_id=session_id,
-                to=to_number,
+                to=target_to,
                 media_type=media_type,
                 media_url=media_url
             )
-            
-            if media_type == "image":
-                result = await gateway.send_image(
-                    session_id=session_id,
-                    to=to_number,
-                    image_url=media_url,
-                    caption=caption
-                )
-            else:
-                # Fallback or other types
-                logger.warning(f"Unsupported media type: {media_type}")
-                return {"status": "error", "message": "Unsupported media type"}
-            
-            logger.info(
-                "WhatsApp gateway response",
-                result=result
+
+            result = await gateway.send_media(
+                session_id=session_id,
+                to=target_to,
+                media_url_or_base64=media_url,
+                media_type=media_type,
+                caption=caption or None
             )
-            
-            # Save outbound message to database
+
+            logger.info("WhatsApp gateway media response", result=result)
+
+            if not isinstance(result, dict) or result.get("status") == "error":
+                return result if isinstance(result, dict) else {"status": "error", "message": "Invalid gateway response"}
+
+            outbound_msg_id = result.get("id") or result.get("message_id")
+
+            # Save outbound message to database only after confirmed delivery
             outbound_msg = Message(
                 project_id=project_id,
                 customer_id=customer_id,
@@ -2068,12 +2172,15 @@ Respond in JSON format."""
                 platform="whatsapp",
                 provider="meta",
                 content=f"[{media_type.upper()}: {media_url}] {caption}",
+                status="sent",
+                external_id=outbound_msg_id,
+                sent_at=datetime.utcnow(),
                 extra_data={"session_id": session_id, "gateway_response": result, "media_url": media_url}
             )
-            
+
             self.db.add(outbound_msg)
             await self.db.commit()
-            
+
             return result
             
         except Exception as e:

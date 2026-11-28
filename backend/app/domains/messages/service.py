@@ -12,10 +12,12 @@ from app.domains.customers.models import CustomerProfile
 from app.domains.messages.schemas import MessageSend, MessageResponse, ConversationSummary
 from app.domains.projects.repository import ProjectRepository
 from app.domains.orders.repository import OrderRepository
-from app.domains.ai.orchestrator import AIOrchestrator
+from app.domains.ai.service_live_runtime import CanonicalAIRuntime
+from app.domains.ai.conversation.service_control import ConversationControlService
 
 import structlog
 logger = structlog.get_logger(__name__)
+
 
 class MessageService:
     def __init__(self, uow: UnitOfWork):
@@ -30,6 +32,14 @@ class MessageService:
             if not success:
                 raise HTTPException(status_code=404, detail="Customer not found")
 
+            # Increment takeover version to invalidate any active or in-flight AI generation
+            await ConversationControlService.record_human_takeover(
+                session=uow.session,
+                project_id=context.project_id,
+                customer_id=prof_uuid,
+                disable_ai=not enabled
+            )
+
             await uow.commit()
             return {"status": "success", "ai_enabled": enabled}
 
@@ -39,7 +49,6 @@ class MessageService:
             user_uuid = context.user_id
 
             if message_data.order_id:
-                from app.domains.orders.repository import OrderRepository
                 order_repo = OrderRepository(uow.session)
                 order = await order_repo.get_by_context(message_data.order_id, context)
                 if not order:
@@ -49,7 +58,6 @@ class MessageService:
             profile_id_str = message_data.recipient.get("profile_id")
 
             if profile_id_str:
-                from app.domains.customers.repository import CustomerProfileRepository
                 profile_repo = CustomerProfileRepository(uow.session)
                 customer = await profile_repo.get_profile_by_context(context, UUID(str(profile_id_str)))
                 if not customer:
@@ -57,7 +65,6 @@ class MessageService:
                 customer_id = customer.id
             else:
                 target_platform_id = message_data.recipient.get("id") or message_data.recipient.get("customer_id")
-
                 if target_platform_id:
                     cust_result = await uow.session.execute(
                         select(CustomerProfile)
@@ -74,6 +81,15 @@ class MessageService:
                         customer_id = customer.id
                         message_data.recipient["id"] = target_platform_id
 
+            # Human operator message sent: Invalidate in-flight AI tokens by incrementing version
+            if customer_id:
+                await ConversationControlService.record_human_takeover(
+                    session=uow.session,
+                    project_id=proj_uuid,
+                    customer_id=customer_id,
+                    disable_ai=False
+                )
+
             new_message = Message(
                 project_id=proj_uuid,
                 customer_id=customer_id,
@@ -84,7 +100,7 @@ class MessageService:
                 content=message_data.content,
                 content_type=message_data.content_type,
                 attachments=message_data.attachments,
-                sender={"type": "system", "user_id": str(user_uuid) if user_uuid else "system"},
+                sender={"type": "human", "user_id": str(user_uuid) if user_uuid else "human_agent"},
                 recipient=message_data.recipient,
                 status="queued"
             )
@@ -95,10 +111,10 @@ class MessageService:
             await uow.session.refresh(new_message)
 
             try:
-                orchestrator = AIOrchestrator(uow.session)
-                await orchestrator.initialize_integrations(proj_uuid)
+                runtime = CanonicalAIRuntime(uow.session, context=context)
+                await runtime.initialize_integrations(proj_uuid)
 
-                send_result = await orchestrator._send_message(
+                send_result = await runtime._send_message(
                     customer_id=customer_id,
                     message=new_message.content,
                     channel=new_message.provider,
@@ -129,7 +145,6 @@ class MessageService:
             message = await repo.get_by_context(context, message_id)
             if not message:
                 raise HTTPException(status_code=404, detail="Message not found")
-
             return message
 
     async def mark_message_read(self, context: 'TenantContext', message_id: UUID) -> Message:

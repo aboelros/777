@@ -47,6 +47,10 @@ celery_app.conf.beat_schedule = {
         "task": "app.workers.tasks.cleanup_old_logs",
         "schedule": crontab(hour=2, minute=0),  # Daily at 2 AM
     },
+    "poll-ai-dispatch-outbox": {
+        "task": "app.workers.tasks.poll_ai_dispatch_outbox",
+        "schedule": 30.0,  # Every 30 seconds
+    },
 }
 
 if __name__ == "__main__":

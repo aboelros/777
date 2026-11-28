@@ -54,6 +54,10 @@ jobs:
         # exit-zero treats all errors as warnings
         flake8 . --count --exit-zero --max-complexity=10 --max-line-length=127 --statistics
 
+    - name: Secret scan (release gate)
+      run: |
+        python scripts/secret_scan.py --fail-on-runtime
+
     - name: Apply database migrations
       env:
         TEST_DATABASE_URL: postgresql+asyncpg://postgres:testpassword@localhost:5432/automind_test

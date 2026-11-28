@@ -30,6 +30,8 @@ def normalize_environment(environment: Optional[str] = None) -> str:
         return "production"
     if cleaned in ("stage", "staging") or cleaned.startswith("stag"):
         return "staging"
+    if cleaned == "pilot" or cleaned.startswith("pilot"):
+        return "pilot"
     if cleaned in ("dev", "development", "local"):
         return "development"
     if cleaned in ("test", "testing"):
@@ -79,8 +81,24 @@ def evaluate_startup_migration_policy(
             "Execute migrations via authorized release pipeline or operator command: python -m alembic upgrade head."
         )
 
-    # Staging Environment:
-    # Disabled by default, but permits explicit opt-in for isolated staging verification.
+    # Strict Pilot Prohibition:
+    # Pilot API/Celery startup must never execute schema migrations, even if RUN_MIGRATIONS_ON_STARTUP=true.
+    if env_canonical == "pilot":
+        if is_explicitly_authorized:
+            return (
+                False,
+                "FAIL CLOSED: Automatic startup migrations are strictly prohibited in pilot. "
+                "Setting RUN_MIGRATIONS_ON_STARTUP=true is rejected for long-lived Pilot services. "
+                "Execute migrations via a separate operator-controlled process: python -m alembic upgrade head."
+            )
+        return (
+            False,
+            "Automatic startup migrations are disabled in pilot by pilot governance policy. "
+            "Execute migrations via a separate operator-controlled process: python -m alembic upgrade head."
+        )
+
+    # Staging Protected Environment:
+    # Disabled by default, but permits explicit operator opt-in when intentionally authorized.
     if env_canonical == "staging":
         if is_explicitly_authorized:
             return (
@@ -91,6 +109,13 @@ def evaluate_startup_migration_policy(
             False,
             "Automatic startup migrations are disabled by default in staging. "
             "To enable for staging, set RUN_MIGRATIONS_ON_STARTUP=true, or execute: python -m alembic upgrade head."
+        )
+
+    # Fail closed for unknown/ambiguous environments
+    if env_canonical not in ("development", "test"):
+        return (
+            False,
+            f"FAIL CLOSED: Automatic startup migrations disabled for unrecognized environment '{env_canonical}'."
         )
 
     # Non-production environments (development, test, local)
@@ -135,6 +160,12 @@ def evaluate_build_migration_policy(
             False,
             "Build-time database migrations are strictly prohibited in production. "
             "Build artifacts must be immutable; schema changes belong exclusively to the release/deployment phase."
+        )
+
+    if env_canonical == "pilot":
+        return (
+            False,
+            "FAIL CLOSED: Build-time database migrations are strictly prohibited in pilot."
         )
 
     if env_canonical == "staging":

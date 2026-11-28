@@ -8,6 +8,7 @@ from typing import Dict, Any, Optional, Tuple
 import httpx
 import structlog
 from app.core.config import settings
+from app.services.integrations.whatsapp import extract_provider_message_id
 
 logger = structlog.get_logger(__name__)
 
@@ -52,7 +53,7 @@ class WhatsAppGatewayError(Exception):
     pass
 
 
-INTERNAL_GATEWAY_SECRET = os.getenv("INTERNAL_GATEWAY_SECRET", "automio_gateway_internal_secret_2026")
+INTERNAL_GATEWAY_SECRET = os.getenv("INTERNAL_GATEWAY_SECRET") or os.getenv("WHATSAPP_GATEWAY_CALLBACK_SECRET") or ""
 
 
 class WhatsAppGatewayClient:
@@ -186,7 +187,13 @@ class WhatsAppGatewayClient:
         message_type: str = "text",
         extra: Optional[Dict[str, Any]] = None
     ) -> Dict[str, Any]:
-        """Send message through active session."""
+        """
+        Send message through active session.
+
+        Response contract (live gateway behavior UNVERIFIED — gateway server unavailable):
+        Expected JSON dict with a top-level ``id`` (or nested ``message_id``, ``key.id``,
+        ``data.id``, ``data.key.id``). Normalized so ``id`` is present at top level when found.
+        """
         payload = {
             "to": to,
             "message": message,
@@ -196,7 +203,17 @@ class WhatsAppGatewayClient:
         try:
             resp = await self._client.post(f"{self.base_url}/sessions/{session_id}/messages", json=payload)
             resp.raise_for_status()
-            return resp.json()
+            data = resp.json()
+            if not isinstance(data, dict) or not data:
+                raise WhatsAppGatewayError("Gateway returned empty or malformed response")
+            msg_id = extract_provider_message_id(data)
+            if not msg_id:
+                raise WhatsAppGatewayError("Gateway response missing message ID")
+            if data.get("id") != msg_id:
+                data = {**data, "id": msg_id}
+            return data
+        except WhatsAppGatewayError:
+            raise
         except httpx.HTTPStatusError as e:
             msg = self._sanitize_message(e.response.text)
             logger.error("Gateway failed to send message", session_id=session_id, error=msg)

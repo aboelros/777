@@ -123,22 +123,28 @@ class TelegramService:
             logger.error("Failed to send Telegram photo", error=str(e))
             raise
     
-    async def set_webhook(self, webhook_url: str) -> bool:
+    async def set_webhook(self, webhook_url: str, secret_token: Optional[str] = None) -> bool:
         """
         Set webhook URL for receiving updates.
         
         Args:
             webhook_url: HTTPS URL to send updates to
+            secret_token: Optional Telegram secret_token (1-256 chars [A-Za-z0-9_-])
             
         Returns:
             True if successful
         """
         url = f"{self.api_url}/setWebhook"
         
-        payload = {
+        payload: Dict[str, Any] = {
             "url": webhook_url,
             "allowed_updates": ["message", "callback_query"],
         }
+        if secret_token is not None:
+            from app.services.telegram_webhook_security import is_valid_telegram_secret_token
+            if not is_valid_telegram_secret_token(secret_token):
+                raise ValueError("Invalid Telegram secret_token format")
+            payload["secret_token"] = secret_token.strip()
         
         try:
             async with httpx.AsyncClient() as client:
