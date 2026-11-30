@@ -196,20 +196,12 @@ def upgrade() -> None:
     op.execute("ALTER FUNCTION public.resolve_webhook_project_id(text, text, text[]) OWNER TO automio_webhook_resolver;")
     op.execute("""
         DO $$
-        DECLARE
-            v_cu_oid oid := (SELECT oid FROM pg_roles WHERE rolname = current_user);
         BEGIN
-            EXECUTE format('REVOKE automio_webhook_resolver FROM %I', current_user);
-            IF EXISTS (
-                SELECT 1
-                FROM pg_auth_members
-                WHERE roleid = 'automio_webhook_resolver'::regrole
-                  AND member = v_cu_oid
-                  AND grantor = v_cu_oid
-                  AND admin_option = true
-            ) THEN
-                EXECUTE format('REVOKE ADMIN OPTION FOR automio_webhook_resolver FROM %I', current_user);
-            END IF;
+            -- Revoke temporary SET and INHERIT options while preserving the creator's
+            -- ADMIN OPTION so the subsequent ACL-repair migration (2026_11_26_webhook_resolver_acl_repair)
+            -- can execute GRANT automio_webhook_resolver TO current_user under PG16/17 CREATEROLE rules.
+            EXECUTE format('REVOKE SET OPTION FOR automio_webhook_resolver FROM %I', current_user);
+            EXECUTE format('REVOKE INHERIT OPTION FOR automio_webhook_resolver FROM %I', current_user);
         END $$;
     """)
     op.execute("REVOKE CREATE ON SCHEMA public FROM automio_webhook_resolver;")

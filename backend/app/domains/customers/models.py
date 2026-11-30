@@ -4,11 +4,23 @@ from sqlalchemy import (
     Column, String, Text, Integer, Float, Boolean, DateTime, 
     ForeignKey, Index, JSON, Enum as SQLEnum, LargeBinary, ARRAY
 )
+from typing import Any
 from sqlalchemy.dialects.postgresql import UUID, JSONB
-from sqlalchemy.orm import relationship
+from sqlalchemy.orm import relationship, validates
 from sqlalchemy.sql import func
 from app.core.database import Base
 import enum
+
+
+def ensure_takeover_version_extra_data(extra_data: Any) -> dict[str, Any]:
+    """Ensure CustomerProfile.extra_data is a dict containing a valid positive int takeover_version."""
+    if not isinstance(extra_data, dict):
+        return {"takeover_version": 1}
+    normalized = dict(extra_data)
+    tv = normalized.get("takeover_version")
+    if not isinstance(tv, int) or isinstance(tv, bool) or tv < 1 or tv > 2147483647:
+        normalized["takeover_version"] = 1
+    return normalized
 
 
 class CustomerProfile(Base):
@@ -73,8 +85,16 @@ class CustomerProfile(Base):
     is_blocked = Column(Boolean, default=False)
     requires_special_attention = Column(Boolean, default=False)
     
-    extra_data = Column(JSONB, default={})
+    extra_data = Column(JSONB, default=lambda: {"takeover_version": 1})
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    def __init__(self, **kwargs: Any) -> None:
+        kwargs["extra_data"] = ensure_takeover_version_extra_data(kwargs.get("extra_data"))
+        super().__init__(**kwargs)
+
+    @validates("extra_data")
+    def _validate_extra_data(self, _key: str, value: Any) -> dict[str, Any]:
+        return ensure_takeover_version_extra_data(value)
     # Relationships
     project = relationship("Project", backref="customer_profiles")
     messages = relationship("Message", back_populates="customer", cascade="all, delete-orphan")

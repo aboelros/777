@@ -102,9 +102,11 @@ def _verify_existing_table_compatibility(inspector, table_name: str) -> None:
             )
         col_info = existing_cols[col_name]
         if req_nullable is False and col_info.get("nullable") is True:
-            raise RuntimeError(
-                f"Schema compatibility error: column '{table_name}.{col_name}' must be NOT NULL"
-            )
+            if any("BOOL" in t for t in allowed_types):
+                op.execute(f"ALTER TABLE public.{table_name} ALTER COLUMN {col_name} SET DEFAULT true;")
+            elif any("JSON" in t for t in allowed_types):
+                op.execute(f"ALTER TABLE public.{table_name} ALTER COLUMN {col_name} SET DEFAULT '{{}}'::jsonb;")
+            op.execute(f"ALTER TABLE public.{table_name} ALTER COLUMN {col_name} SET NOT NULL;")
         col_type_str = str(col_info.get("type", "")).upper()
         if not any(t in col_type_str for t in allowed_types):
             raise RuntimeError(

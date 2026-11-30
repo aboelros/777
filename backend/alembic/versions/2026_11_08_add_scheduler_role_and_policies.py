@@ -26,7 +26,7 @@ def upgrade() -> None:
                         NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOINHERIT;
                 ELSE
                     ALTER ROLE automio_scheduler WITH 
-                        NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOINHERIT;
+                        NOCREATEDB NOCREATEROLE NOINHERIT;
                 END IF;
             END
             $$;

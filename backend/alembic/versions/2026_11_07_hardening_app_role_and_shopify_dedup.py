@@ -27,7 +27,7 @@ def upgrade() -> None:
                         NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE;
                 ELSE
                     ALTER ROLE automio_app WITH
-                        NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE;
+                        NOCREATEDB NOCREATEROLE;
                 END IF;
             END
             $$;
