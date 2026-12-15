@@ -90,6 +90,8 @@ jobs:
         TEST_IMAGE_STORAGE_DATABASE_URL: postgresql+asyncpg://postgres:testpassword@localhost:5432/automind_test
         APPROVED_TEST_IMAGE_STORAGE_DATABASE_URL: postgresql+asyncpg://postgres:testpassword@localhost:5432/automind_test
         REQUIRE_TEST_DB_EXPLICIT_AUTHORIZATION: "true"
+        # The guard requires a distinct development identity. This DB is never created.
+        DATABASE_URL: postgresql+asyncpg://postgres:testpassword@localhost:5432/unused_dev
         ALLOWED_TEST_DATABASES: automind_test
         TESTING: "true"
         SECRET_KEY: "ci-test-secret-key-that-is-at-least-32-chars-long"
