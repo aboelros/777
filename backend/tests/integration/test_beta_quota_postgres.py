@@ -1,5 +1,6 @@
 """Private, disposable PostgreSQL. Never consumes an application database URL."""
 import asyncio
+import os
 import secrets
 import shutil
 import socket
@@ -35,8 +36,11 @@ def private_cluster(tmp_path_factory):
                     "--pwfile", str(pw), "--no-locale", "-E", "UTF8"], check=True)
     pw.unlink()
     ctl = ["pg_ctl", "-D", str(data), "-w"]
-    subprocess.run(ctl + ["-l", str(root / "pg.log"), "-o",
-                          f"-h 127.0.0.1 -p {port}", "start"], check=True)
+    options = f"-h 127.0.0.1 -p {port}"
+    if os.name == "posix":
+        # Never use the system PostgreSQL socket directory for an unprivileged fixture.
+        options += " -c unix_socket_directories=''"
+    subprocess.run(ctl + ["-l", str(root / "pg.log"), "-o", options, "start"], check=True)
     try:
         prefix = f"postgresql+asyncpg://quota_test:{password}@127.0.0.1:{port}/"
 

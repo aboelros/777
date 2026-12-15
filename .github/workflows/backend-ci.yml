@@ -103,4 +103,25 @@ jobs:
         test -x "$pg_bin"
         export PATH="$(dirname "$pg_bin"):$PATH"
         initdb --version
-        python -m pytest -q
+        python -m pytest -q --junitxml="$RUNNER_TEMP/backend-tests.xml"
+
+    - name: Annotate failed tests without payloads or database URLs
+      if: failure()
+      run: |
+        python - <<'PY'
+        import os, pathlib, re, xml.etree.ElementTree as ET
+        path = pathlib.Path(os.environ["RUNNER_TEMP"]) / "backend-tests.xml"
+        if path.exists():
+            seen = set()
+            for case in ET.parse(path).iter("testcase"):
+                for child in case:
+                    if child.tag not in {"failure", "error"}:
+                        continue
+                    types = re.findall(r"\b[A-Za-z]+(?:Error|Violation|Exception)\b", child.text or "")
+                    key = case.get("classname"), tuple(sorted(set(types)))
+                    if key in seen or len(seen) >= 12:
+                        continue
+                    seen.add(key)
+                    test = re.sub("[^A-Za-z0-9_]", "", case.get("name").split("[")[0])
+                    print(f"::error::{test} {','.join(key[1])}")
+        PY
