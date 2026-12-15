@@ -5,6 +5,7 @@ Uses Facebook Graph API for sending/receiving messages.
 
 from typing import Dict, Any, Optional, List
 import aiohttp
+from app.services.integrations.meta_delivery import read_delivery, unknown
 import structlog
 from uuid import UUID
 
@@ -50,6 +51,10 @@ class FacebookClient:
             messaging_type: RESPONSE, MESSAGE_TAG, or HUMAN_AGENT
             tag: Required if messaging_type is MESSAGE_TAG
         """
+        from app.services.emergency_stop import is_emergency_stop_active
+        if await is_emergency_stop_active():
+            return {"status": "error", "message": "global_emergency_stop_active"}
+
         url = f"{self.api_base}/me/messages"
         
         message_data = {"text": message}
@@ -78,34 +83,9 @@ class FacebookClient:
         try:
             async with aiohttp.ClientSession() as session:
                 async with session.post(url, json=payload, params=params) as response:
-                    if response.status == 200:
-                        data = await response.json()
-                        logger.info(
-                            "Facebook message sent",
-                            customer_id=str(customer_id),
-                            message_id=data.get("message_id"),
-                            type=messaging_type
-                        )
-                        return {
-                            "status": "success",
-                            "id": data.get("message_id"),
-                            "platform": "facebook"
-                        }
-                    else:
-                        error_data = await response.text()
-                        logger.error(
-                            "Facebook send failed",
-                            status=response.status,
-                            error=error_data
-                        )
-                        return {
-                            "status": "error",
-                            "message": f"API error: {response.status}",
-                            "details": error_data
-                        }
-        except Exception as e:
-            logger.error("Facebook exception", error=str(e))
-            return {"status": "error", "message": str(e)}
+                    return await read_delivery(response, "facebook")
+        except Exception:
+            return unknown()
 
     async def send_action(
         self,
@@ -119,6 +99,10 @@ class FacebookClient:
             customer_id: Recipient PSID
             sender_action: typing_on, typing_off, or mark_seen
         """
+        from app.services.emergency_stop import is_emergency_stop_active
+        if await is_emergency_stop_active():
+            return {"status": "error", "message": "global_emergency_stop_active"}
+
         url = f"{self.api_base}/me/messages"
         payload = {
             "recipient": {"id": str(customer_id)},
@@ -260,6 +244,10 @@ class FacebookClient:
         Returns:
             Dict with send status
         """
+        from app.services.emergency_stop import is_emergency_stop_active
+        if await is_emergency_stop_active():
+            return {"status": "error", "message": "global_emergency_stop_active"}
+
         url = f"{self.api_base}/me/messages"
         
         payload = {
@@ -538,34 +526,26 @@ class FacebookClient:
         """
         Reply to a Facebook comment publicly or via Private Reply.
         """
+        from app.services.emergency_stop import is_emergency_stop_active
+        if await is_emergency_stop_active():
+            return {"status": "error", "message": "global_emergency_stop_active"}
+
         url = f"{self.api_base}/{comment_id}/comments"
         payload = {"message": message}
         params = {"access_token": self.access_token}
         try:
             async with aiohttp.ClientSession() as session:
-                # 1. Try public comment reply (requires pages_manage_engagement)
                 async with session.post(url, json=payload, params=params) as response:
-                    if response.status == 200:
-                        return await response.json()
-                    pub_error = await response.text()
-                    logger.warning("Facebook public comment reply failed, attempting private reply fallback", status=response.status, error=pub_error)
-
-                # 2. Fallback: Messenger Private Reply (uses pages_messaging)
+                    result = await read_delivery(response, "facebook")
+                if result.get("http_status") not in (400, 403, 404):
+                    return result
+                # Only a definitive rejection permits a private fallback.
                 priv_url = f"{self.api_base}/{self.page_id}/messages"
-                priv_payload = {
-                    "recipient": {"comment_id": comment_id},
-                    "message": {"text": message}
-                }
-                async with session.post(priv_url, json=priv_payload, params=params) as priv_resp:
-                    if priv_resp.status == 200:
-                        logger.info("Facebook private reply sent via Messenger successfully")
-                        return await priv_resp.json()
-                    priv_error = await priv_resp.text()
-                    logger.error("Both public and private comment replies failed", pub_error=pub_error, priv_error=priv_error)
-                    return {"status": "error", "message": pub_error}
-        except Exception as e:
-            logger.error("Exception replying to comment", error=str(e))
-            return {"status": "error", "message": str(e)}
+                private = {"recipient": {"comment_id": comment_id}, "message": {"text": message}}
+                async with session.post(priv_url, json=private, params=params) as response:
+                    return await read_delivery(response, "facebook")
+        except Exception:
+            return unknown()
 
     async def test_connection(self) -> bool:
         """Test if Facebook connection is working."""

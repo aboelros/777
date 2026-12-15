@@ -52,7 +52,7 @@ export default function LoginPage() {
         user = { id: payload.sub, email: payload.email, role: payload.role };
       }
 
-      if (user?.role !== 'admin') {
+      if (String(user?.role || '').toLowerCase() !== 'admin') {
         localStorage.removeItem('admin_token');
         setError('Unauthorized: Root administrator privileges are required to access this portal.');
         setLoading(false);

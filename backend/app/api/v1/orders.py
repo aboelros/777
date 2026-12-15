@@ -21,7 +21,9 @@ logger = structlog.get_logger(__name__)
 async def get_order_service(db: AsyncSession = Depends(get_db)) -> OrderService:
     return OrderService(UnitOfWork(db))
 
-@router.post("/{project_id}", response_model=OrderResponse, status_code=status.HTTP_201_CREATED)
+from app.api.dependencies.subscription_check import check_order_limit
+
+@router.post("/{project_id}", response_model=OrderResponse, status_code=status.HTTP_201_CREATED, dependencies=[Depends(check_order_limit)])
 async def create_order(
     project_id: UUID,
     order_data: OrderCreate,

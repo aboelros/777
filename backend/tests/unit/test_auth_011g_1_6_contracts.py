@@ -19,6 +19,12 @@ def _isolated_mock_test_env(monkeypatch: pytest.MonkeyPatch):
     import app.db.models  # noqa: F401
     from app.core.config import get_settings
     get_settings.cache_clear()
+    class _Meter:
+        token = None
+        owner = None
+        async def reserve(self): pass
+        async def settle(self, _state): pass
+    monkeypatch.setattr("app.services.subscription_service.SubscriptionService.meter", lambda *_args: _Meter())
     yield
     get_settings.cache_clear()
 
@@ -54,12 +60,14 @@ async def test_runtime_send_classifies_pre_http_error_vs_uncertain():
     with patch.object(rt, "_authorize_outbound_send", AsyncMock(return_value=(True, "authorized"))), \
          patch("app.domains.ai.rag.evidence_gate.EvidenceSufficiencyGate.verify_post_generation", side_effect=lambda m, *a, **kw: m):
         for pre_err in ("No client for channel", "Customer not found"):
+            rt.bind_dispatch_lease(uuid4(), "lease-pre", require_lease=True)
             with patch.object(AIOrchestrator, "_send_message", AsyncMock(return_value={"status": "error", "message": pre_err})), \
                  patch.object(AIOrchestrator, "_send_whatsapp_media", AsyncMock(return_value={"status": "error", "message": pre_err})):
                 assert (await rt._send_message(cid, "hi", "whatsapp"))["status"] == "error"
                 assert (await rt._send_whatsapp_media(cid, "https://x/a.png", "image", pid))["status"] == "error"
 
         for amb_err in ("Request timed out", "Lost HTTP response", "DB commit failed after HTTP send"):
+            rt.bind_dispatch_lease(uuid4(), "lease-amb", require_lease=True)
             with patch.object(AIOrchestrator, "_send_message", AsyncMock(return_value={"status": "error", "message": amb_err})), \
                  patch.object(AIOrchestrator, "_send_whatsapp_media", AsyncMock(return_value={"status": "error", "message": amb_err})):
                 r_msg = await rt._send_message(cid, "hi", "whatsapp")

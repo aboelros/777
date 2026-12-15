@@ -12,11 +12,13 @@ logger = structlog.get_logger(__name__)
 
 
 def normalize_arabic_text(text: str) -> str:
-    """Normalizes Arabic characters to ensure robust lexical and phonetic matching."""
+    """Normalizes Arabic characters and diacritics to ensure robust lexical matching."""
     t = (text or "").lower()
-    t = re.sub(r"[إأآ]", "ا", t)
+    t = re.sub(r"[\u0617-\u061A\u064B-\u0652\u0670\u0640]", "", t)
+    t = re.sub(r"[إأآٱ]", "ا", t)
     t = re.sub(r"ة", "ه", t)
     t = re.sub(r"ى", "ي", t)
+    t = t.translate(str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789"))
     return t
 
 
@@ -85,7 +87,7 @@ class EvidenceVerifier:
             return EvidenceVerificationResult(has_sufficient_evidence=True, requires_clarification=False, is_unanswerable=False, rejection_reason=None)
 
         # 3. General Unsupported Scope
-        unsupported = cls._detect_unsupported_scope(q)
+        unsupported = cls._detect_unsupported_scope(q, candidates)
         if unsupported:
             logger.info("Retrieved evidence rejected: out of scope", entity=unsupported)
             return EvidenceVerificationResult(has_sufficient_evidence=False, is_unanswerable=True, rejection_reason=f"unsupported_scope_{unsupported}")
@@ -99,19 +101,121 @@ class EvidenceVerifier:
         if not candidates:
             return EvidenceVerificationResult(has_sufficient_evidence=False, rejection_reason="no_candidates_retrieved")
 
+        # 5. Candidate-Query Grounding Check (prevents unrelated low-score docs from passing as sufficient)
+        if not cls._has_candidate_grounding(q, candidates):
+            logger.info("Retrieved candidates lack query-specific grounding", query_len=len(q))
+            return EvidenceVerificationResult(
+                has_sufficient_evidence=False,
+                is_unanswerable=True,
+                rejection_reason="insufficient_candidate_grounding",
+            )
+
+        # 6. Entity-Attribute Grounding Check (e.g., product-specific warranty must be proven for that entity)
+        if not cls._has_entity_attribute_grounding(q, candidates):
+            logger.info("Retrieved candidates do not prove requested entity-attribute relation", query_len=len(q))
+            return EvidenceVerificationResult(
+                has_sufficient_evidence=False,
+                is_unanswerable=True,
+                rejection_reason="insufficient_entity_attribute_grounding",
+            )
+
         return EvidenceVerificationResult(has_sufficient_evidence=True, requires_clarification=False, is_unanswerable=False, rejection_reason=None)
 
     @classmethod
-    def _detect_unsupported_scope(cls, q: str) -> Optional[str]:
+    def _has_candidate_grounding(cls, q_norm: str, candidates: List[Dict[str, Any]]) -> bool:
+        """Require either strong retrieval score (>=0.65) or meaningful query-term overlap."""
+        if not any(c.get("score") is not None for c in candidates):
+            return True
+
+        scores = [float(c.get("score", 0.0) or 0.0) for c in candidates]
+        top_score = max(scores) if scores else 0.0
+        if top_score >= 0.65:
+            return True
+
+        stop_words = {
+            "what", "is", "the", "of", "your", "in", "to", "for", "and", "or", "do", "you",
+            "have", "can", "are", "how", "much", "many", "when", "where", "which", "who",
+            "tell", "me", "about", "does", "with", "this", "that", "from", "current", "policy",
+            "ما", "هو", "هي", "هل", "في", "من", "عن", "كم", "سعر", "ايه",
+        }
+        q_tokens = [
+            t for t in re.findall(r"[\w\u0600-\u06FF]+", q_norm)
+            if len(t) >= 3 and t not in stop_words
+        ]
+        if not q_tokens:
+            return top_score >= 0.25
+
+        best_overlap = 0.0
+        for c in candidates:
+            c_text = normalize_arabic_text(
+                f"{c.get('title', '')} {c.get('content', '') or c.get('text', '')}".lower()
+            )
+            hits = sum(1 for t in q_tokens if t in c_text)
+            best_overlap = max(best_overlap, hits / len(q_tokens))
+
+        return best_overlap >= 0.40
+
+    @classmethod
+    def _has_entity_attribute_grounding(cls, q_norm: str, candidates: List[Dict[str, Any]]) -> bool:
+        """Verify that product-specific attribute queries (e.g. warranty) are proven for that entity."""
+        warranty_terms = ("warranty", "ضمان", "كفاله")
+        if not any(w in q_norm for w in warranty_terms):
+            return True
+
+        # General policy inquiry without a specific product entity passes
+        generic_tokens = {
+            "what", "is", "the", "of", "your", "in", "to", "for", "and", "or", "do", "you",
+            "have", "can", "are", "how", "long", "much", "period", "policy", "warranty",
+            "guarantee", "coverage", "cover", "does", "apply", "products", "items", "devices",
+            "ما", "هو", "هي", "هل", "في", "من", "عن", "كم", "مده", "فتره", "ضمان", "كفاله", "سياسه", "المنتجات",
+        }
+        q_entities = [
+            t for t in re.findall(r"[\w\u0600-\u06FF-]+", q_norm)
+            if len(t) >= 3 and t not in generic_tokens
+        ]
+        if not q_entities:
+            return True
+
+        # Check if any candidate explicitly connects the requested entity (or product family) to warranty
+        for c in candidates:
+            c_text = normalize_arabic_text(
+                f"{c.get('title', '')} {c.get('content', '') or c.get('text', '')}".lower()
+            )
+            has_warranty_in_doc = any(w in c_text for w in warranty_terms)
+            if not has_warranty_in_doc:
+                continue
+            if any(w in c_text for w in ("all products", "every product", "جميع المنتجات", "كل المنتجات")):
+                return True
+            if any(ent in c_text for ent in q_entities):
+                return True
+
+        return False
+
+    @classmethod
+    def _detect_unsupported_scope(cls, q: str, candidates: Optional[List[Dict[str, Any]]] = None) -> Optional[str]:
         if "تطريز" in q and any(w in q for w in ["كي", "كوي", "غسيل", "اغسل", "اعتني", "iron"]):
             return None
         if "مياه مغليه" in q and any(w in q for w in ["هل الضمان", "الضمان بيغطي", "يشمل الضمان"]):
             return None
 
+        crypto_tokens = {"كريبتو", "بيتكوين", "ايثيريوم", "usdt", "crypto", "cryptocurrency", "bitcoin", "ethereum", "binance"}
         for p in cls.UNSUPPORTED_PAYMENT_TOKENS:
-            if p in q: return p
+            if p in q:
+                if p in crypto_tokens and candidates:
+                    # Only allow if a policy/faq candidate explicitly addresses cryptocurrency acceptance/rejection
+                    for c in candidates:
+                        st = c.get("source_type", "")
+                        c_text = normalize_arabic_text(f"{c.get('title', '')} {c.get('content', '') or c.get('text', '')}".lower())
+                        if (st in ("policy", "faq") or "policy" in c_text or "payment" in c_text) and any(ct in c_text for ct in crypto_tokens):
+                            return None
+                return p
+
+        hours_context = any(w in q for w in ["ساعات عمل", "ساعات العمل", "ساعات خدمه", "مواعيد العمل", "عمل خدمه العملاء", "كام ساعه", "ساعات بطاريه"])
         for pr in cls.UNSUPPORTED_PROMISES:
-            if pr in q: return pr
+            if pr == "ساعات" and hours_context and "ساعات يد" not in q:
+                continue
+            if pr in q:
+                return pr
         return None
 
     @classmethod
@@ -151,7 +255,7 @@ class EvidenceVerifier:
         is_defective = any(w in q for w in ["عيب", "ديفوه", "مقطوعه", "تالف", "غلط", "خياطه", "غير مطابق", "defective", "damaged", "wrong"])
         is_store_credit = any(w in q for w in ["محفظه", "رصيد", "store credit", "voucher", "بونص", "bonus"])
         is_policy_inquiry = any(w in q for w in [
-            "شروط", "سياسه", "تفاصيل الشروط", "نظام", "terms", "policy", "مده", "فتره", "مهله", "كام يوم", "متاح خلال",
+            "شروط", "سياسه", "تفاصيل الشروط", "نظام", "terms", "policy", "return window", "exchange window", "مده", "فتره", "مهله", "كام يوم", "متاح خلال",
             "المنتجات التي لا", "دواعي صحيه", "بوكسر", "ملابس داخليه", "شربات", "جوارب", "مصاريف شحن الاسترجاع", "استرجاع عادي",
             "طريقه", "طريقة", "طريقه الدفع", "طريقة الدفع", "طريقه الاسترجاع", "طريقة الاسترجاع", "طريقه الاسترداد", "بنفس طريقه",
             "تصفيه", "تصفية", "عروض", "عروض التصفيه", "عروض التصفية"
@@ -175,7 +279,13 @@ class EvidenceVerifier:
 
         # 3. Bare exchange inquiry
         if is_exchange:
-            if not is_defective and not is_policy_inquiry and not any(w in q for w in ["مقاس", "size", "موديل", "color", "لون", "14"]):
+            explicit_exchange_reason = any(w in q for w in [
+                "مقاس", "size", "موديل", "color", "لون", "14",
+                "changed my mind", "change my mind", "change of mind",
+                "no longer want", "don't want", "do not want", "dont want",
+                "غيرت رايي", "مش عاجبني", "مش عايز"
+            ])
+            if not is_defective and not is_policy_inquiry and not explicit_exchange_reason:
                 return True, "ambiguous_exchange_reason_missing"
 
         if any(w in q for w in ["صغير", "كبير", "ضيق", "واسع"]) and any(w in q for w in ["اعمل ايه", "اعمل إيه", "ابدل ازاي", "طريقة الاستبدال"]) and not any(w in q for w in ["14", "يوم", "ايام", "امبارح", "النهارده", "استلمت", "وصلني"]):
@@ -192,7 +302,11 @@ class EvidenceVerifier:
         if is_return and any(w in q for w in ["اسبوعين", "two weeks", "2 weeks"]) and any(w in q for w in ["بعد", "past", "عدي", "اكتر من"]):
             return True, "ambiguous_return_window_boundary_date_required"
 
-        if is_return and any(w in q for w in ["فلوس", "مبلغ", "استرداد", "refund"]) and is_time and not any(w in q for w in ["كاش", "فيزا", "انستاباي", "محفظه", "فودافون", "بطاقه"]):
+        is_general_refund_policy = any(w in q for w in [
+            "ما هي مده", "كم مده", "مده الاسترجاع", "سياسه", "شروط", "policy",
+            "return window", "refund policy", "how long does a refund"
+        ]) and not any(w in q for w in ["طلبي", "اوردري", "استرجعت", "رجعت", "my order", "i returned"])
+        if is_return and any(w in q for w in ["فلوس", "مبلغ", "استرداد", "refund"]) and is_time and not is_general_refund_policy and not any(w in q for w in ["كاش", "فيزا", "انستاباي", "محفظه", "فودافون", "بطاقه"]):
             return True, "ambiguous_refund_payment_method_required"
 
         if any(w in q for w in ["ضمان", "warranty"]) and any(w in q for w in ["بيشمل", "بيغطي", "شروط", "ايه", "إيه", "تفاصيل"]) and not any(w in q for w in ["سوسته", "طباعه", "تقفيل", "خياطه", "غسيل", "كلور", "تيشيرت", "هودي", "جاكيت"]):
@@ -204,7 +318,7 @@ class EvidenceVerifier:
         if any(w in q for w in ["تقسيط", "اقسط", "قسط"]) and not any(w in q for w in ["فاليو", "سيمبل", "valu", "sympl"]):
             return True, "ambiguous_installment_partner_required"
 
-        if any(w in q for w in ["طرق الدفع", "طريقه الدفع", "طريقة الدفع", "payment methods", "how can i pay"]) and not is_return:
+        if any(w in q for w in ["طرق الدفع", "طريقه الدفع", "طريقة الدفع", "payment methods", "how can i pay"]) and not is_return and not any(w in q for w in ["do you accept", "do you take", "crypto", "cryptocurrency", "bitcoin", "usdt"]):
             return True, "ambiguous_broad_payment_inquiry"
 
         if any(w in q for w in ["كود", "كوبون", "خصم", "خصومات", "بروموكود"]) and not any(w in q for w in ["اول طلب", "ترحيب", "cairo10", "هودي", "عرض", "عروض", "شروط", "20%", "50%", "مع", "في نفس الوقت"]):

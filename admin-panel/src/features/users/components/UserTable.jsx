@@ -82,9 +82,18 @@ export default function UserTable({
                 </Badge>
               </td>
               <td style={{ padding: '0.9rem 1.25rem' }}>
-                <Badge variant={u.is_active ? 'success' : 'danger'}>
-                  {u.is_active ? 'Active' : 'Suspended'}
-                </Badge>
+                <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }}>
+                  <Badge variant={u.is_active ? 'success' : 'danger'}>
+                    {u.is_active ? 'Active' : 'Suspended'}
+                  </Badge>
+                  {u.verification_status === 'verified' || u.email_verified === true ? (
+                    <Badge variant="success">Verified</Badge>
+                  ) : u.verification_status === 'unverified' || u.email_verified === false ? (
+                    <Badge variant="warning">Unverified</Badge>
+                  ) : (
+                    <Badge variant="outline">Unknown</Badge>
+                  )}
+                </div>
               </td>
               <td style={{ padding: '0.9rem 1.25rem', fontSize: '0.8rem', color: 'var(--text-muted)', whiteSpace: 'nowrap' }}>
                 {u.created_at ? new Date(u.created_at).toLocaleDateString() : 'N/A'}

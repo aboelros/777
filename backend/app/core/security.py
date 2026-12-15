@@ -290,9 +290,10 @@ def require_role(required_role: str):
         FastAPI dependency function
     """
     async def role_checker(token_payload: Dict[str, Any] = Depends(verify_token)) -> Dict[str, Any]:
-        user_role = token_payload.get("role", "user")
-        
-        if user_role != required_role and user_role != "admin":
+        user_role = str(token_payload.get("role", "user")).lower()
+        req_role = required_role.lower()
+
+        if user_role != req_role and user_role != "admin":
             raise HTTPException(
                 status_code=403,
                 detail=f"Insufficient permissions. Required role: {required_role}"

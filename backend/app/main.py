@@ -1,3 +1,4 @@
+from typing import Optional
 """
 Main FastAPI application entry point.
 Configures middleware, routes, and lifecycle events.
@@ -32,7 +33,7 @@ from app.api.v1 import (
     admin, auth, assistant, bot_training, chat_bot, deals, drip_campaigns,
     enhanced_bot, finance, integrations, knowledge, messages, order_management,
     orders, payments_invoicing, photos, products, projects, reports,
-    social_media, storage, subscriptions, webhooks
+    social_media, storage, subscriptions, webhooks, persona, catalog, rag
 )
 
 # Configure structured logging
@@ -79,28 +80,36 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.warning("Cache service initialization failed", error=str(e))
 
-    # Check available Gemini models
+    # Check available Gemini models without blocking the async event loop
     try:
+        import asyncio
         import google.generativeai as genai
         if settings.GEMINI_API_KEY:
             genai.configure(api_key=settings.GEMINI_API_KEY)
-            # List models that support generateContent
-            models = list(genai.list_models())
+            models = await asyncio.to_thread(lambda: list(genai.list_models()))
             available_models = [m.name for m in models if 'generateContent' in m.supported_generation_methods]
-            print(f"DEBUG: Available Gemini Models: {available_models}")
             logger.info("Available Gemini Models", models=available_models)
         else:
-            print("DEBUG: GEMINI_API_KEY is missing")
+            logger.debug("GEMINI_API_KEY is missing")
     except Exception as e:
-        print(f"DEBUG: Failed to list Gemini models: {e}")
         logger.error("Failed to list Gemini models", error=str(e))
         
     logger.info("✅ Database ready - migrations run by start.sh")
     
-    # Start background tasks
-    from app.services.background_tasks import start_background_tasks
-    await start_background_tasks()
-    logger.info("✅ Background tasks started (order follow-ups)")
+    # Start in-process SmartTracker only when explicitly enabled
+    import os
+    raw_st_flag = os.getenv("ENABLE_IN_PROCESS_SMART_TRACKER")
+    st_enabled = (
+        raw_st_flag.strip().lower() in ("1", "true", "yes")
+        if raw_st_flag is not None
+        else bool(getattr(settings, "ENABLE_IN_PROCESS_SMART_TRACKER", False))
+    )
+    if st_enabled:
+        from app.services.background_tasks import start_background_tasks
+        await start_background_tasks()
+        logger.info("✅ Background tasks started (order follow-ups)")
+    else:
+        logger.info("In-process SmartTracker disabled (ENABLE_IN_PROCESS_SMART_TRACKER=false)")
     
     # Log all registered routes for debugging
     logger.info("🗺️ Registered Routes:")
@@ -173,73 +182,48 @@ app.add_middleware(
 )
 
 import uuid
-from starlette.middleware.base import BaseHTTPMiddleware
 
-class RequestContextMiddleware(BaseHTTPMiddleware):
-    """Binds a unique request ID to the structlog context."""
-    async def dispatch(self, request: Request, call_next):
-        request_id = str(uuid.uuid4())
-        structlog.contextvars.bind_contextvars(
-            request_id=request_id,
-            path=request.url.path,
-            method=request.method
-        )
-        
-        start_time = time.time()
-        response = await call_next(request)
-        process_time = time.time() - start_time
-        
-        response.headers["X-Request-ID"] = request_id
-        
-        logger.info(
-            "request_completed",
-            status_code=response.status_code,
-            process_time_ms=round(process_time * 1000, 2)
-        )
-        
-        structlog.contextvars.clear_contextvars()
-        return response
-
-app.add_middleware(RequestContextMiddleware)
-
-# 3. Security Headers (Manual Helmet-equivalent)
-@app.middleware("http")
-async def add_security_headers(request: Request, call_next):
-    """Add security headers to all responses (CSP, HSTS, etc.)"""
-    response = await call_next(request)
-    
-    # Content Security Policy (Strict)
-    # Nonces should be used for inline scripts in production; for now, disallow unsafe-inline
-    response.headers["Content-Security-Policy"] = (
+_SECURITY_HEADERS = (
+    ("Content-Security-Policy", (
         "default-src 'self'; "
         "img-src 'self' data: https:; "
         "script-src 'self'; "
         "style-src 'self' 'unsafe-inline'; "
         "connect-src 'self' https://aisalescommander.com https://graph.facebook.com https://graph.instagram.com; "
         "frame-ancestors 'none';"
-    )
-    
-    # Strict Transport Security (HSTS)
-    response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains; preload"
-    
-    response.headers["X-Content-Type-Options"] = "nosniff"
-    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
-    response.headers["X-Frame-Options"] = "DENY"
-    response.headers["Permissions-Policy"] = "geolocation=(), camera=(), microphone=(), payment=()"
-    response.headers["Cross-Origin-Opener-Policy"] = "same-origin"
-    response.headers["Cross-Origin-Resource-Policy"] = "same-origin"
-    
-    return response
+    )),
+    ("Strict-Transport-Security", "max-age=31536000; includeSubDomains; preload"),
+    ("X-Content-Type-Options", "nosniff"),
+    ("Referrer-Policy", "strict-origin-when-cross-origin"),
+    ("X-Frame-Options", "DENY"),
+    ("Permissions-Policy", "geolocation=(), camera=(), microphone=(), payment=()"),
+    ("Cross-Origin-Opener-Policy", "same-origin"),
+    ("Cross-Origin-Resource-Policy", "same-origin"),
+)
 
-# 4. Request Logging & Process Time (Outermost - runs first for request)
+
 @app.middleware("http")
-async def add_process_time_header(request: Request, call_next):
-    """Add request processing time header."""
+async def request_context_and_security_middleware(request: Request, call_next):
+    """Consolidated middleware for request ID, timing, logging, and security headers."""
+    request_id = str(uuid.uuid4())
+    structlog.contextvars.bind_contextvars(
+        request_id=request_id,
+        path=request.url.path,
+        method=request.method,
+    )
     start_time = time.time()
     try:
         response = await call_next(request)
         process_time = time.time() - start_time
+        response.headers["X-Request-ID"] = request_id
         response.headers["X-Process-Time"] = f"{process_time:.3f}s"
+        for header_name, header_val in _SECURITY_HEADERS:
+            response.headers[header_name] = header_val
+        logger.info(
+            "request_completed",
+            status_code=response.status_code,
+            process_time_ms=round(process_time * 1000, 2),
+        )
         return response
     except Exception as e:
         logger.error("Request failed", error=str(e), path=request.url.path)
@@ -253,8 +237,10 @@ async def add_process_time_header(request: Request, call_next):
         return JSONResponse(
             status_code=500,
             content={"detail": "Internal server error"},
-            headers=headers
+            headers=headers,
         )
+    finally:
+        structlog.contextvars.clear_contextvars()
 
 
 
@@ -587,23 +573,65 @@ async def seed_test_account(_: dict = Depends(require_role("admin"))):
         }
 
 
-# WebSocket Endpoint
+# WebSocket Endpoint with Authentication and TenantContext Validation
 @app.websocket("/ws/{project_id}")
-async def websocket_endpoint(websocket: WebSocket, project_id: UUID):
+async def websocket_endpoint(
+    websocket: WebSocket,
+    project_id: UUID,
+    token: Optional[str] = None
+):
     from app.core.websockets import manager
+    from app.core.security import decode_token
+    from app.api.dependencies.tenant import resolve_tenant_context
+    from app.core.database import AsyncSessionLocal
+
+    # 1. Resolve token from query param, cookie, or authorization header
+    auth_token = token or websocket.cookies.get("access_token")
+    if not auth_token:
+        auth_header = websocket.headers.get("authorization")
+        if auth_header and auth_header.startswith("Bearer "):
+            auth_token = auth_header.split(" ")[1]
+
+    if not auth_token:
+        await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason="Authentication token required")
+        return
+
+    # 2. Decode and validate JWT
+    try:
+        payload = decode_token(auth_token)
+        user_id_str = payload.get("sub")
+        if not user_id_str:
+            await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason="Invalid token payload")
+            return
+        user_id = UUID(user_id_str)
+    except Exception:
+        await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason="Invalid or expired token")
+        return
+
+    # 3. Validate Project Ownership / Membership
+    try:
+        async with AsyncSessionLocal() as session:
+            await resolve_tenant_context(project_id, user_id, session)
+    except Exception:
+        await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason="Access denied to project")
+        return
+
+    # 4. Accept connection and add to project group
     await manager.connect(websocket, project_id)
     try:
         while True:
-            # Listen for messages to keep the connection alive
             await websocket.receive_text()
     except Exception:
-        # Handle disconnects properly
         manager.disconnect(websocket, project_id)
 
 
 # Include API v1 routes
+from app.api.v1 import admin_integrations, admin_invitations, auth_invitations
 app.include_router(admin.router, prefix=f"/api/{settings.API_VERSION}/admin", tags=["Administration"])
+app.include_router(admin_integrations.router, prefix=f"/api/{settings.API_VERSION}/admin/integrations", tags=["Admin Integration Control"])
+app.include_router(admin_invitations.router, prefix=f"/api/{settings.API_VERSION}/admin/invitations", tags=["Admin Invitations"])
 app.include_router(auth.router, prefix=f"/api/{settings.API_VERSION}/auth", tags=["Authentication"])
+app.include_router(auth_invitations.router, prefix=f"/api/{settings.API_VERSION}/auth/invitations", tags=["Authentication Invitations"])
 app.include_router(projects.router, prefix=f"/api/{settings.API_VERSION}/projects", tags=["Projects"])
 app.include_router(integrations.router, prefix=f"/api/{settings.API_VERSION}/integrations", tags=["Integrations"])
 app.include_router(orders.router, prefix=f"/api/{settings.API_VERSION}/orders", tags=["Orders"])
@@ -625,6 +653,9 @@ app.include_router(payments_invoicing.router, prefix=f"/api/{settings.API_VERSIO
 app.include_router(deals.router, prefix=f"/api/{settings.API_VERSION}/deals", tags=["Sales Pipeline"])
 app.include_router(drip_campaigns.router, prefix=f"/api/{settings.API_VERSION}/drip-campaigns", tags=["Drip Campaigns"])
 app.include_router(finance.router, prefix=f"/api/{settings.API_VERSION}/finance", tags=["Financial Intelligence & Valuation"])
+app.include_router(persona.router, prefix=f"/api/{settings.API_VERSION}/persona", tags=["Persona Studio"])
+app.include_router(catalog.router, prefix=f"/api/{settings.API_VERSION}/catalog", tags=["Product Catalog Intelligence"])
+app.include_router(rag.router, prefix=f"/api/{settings.API_VERSION}/projects", tags=["RAG Knowledge Engine"])
 
 
 if __name__ == "__main__":

@@ -3,7 +3,7 @@ import axios from 'axios';
 const RAW_API_URL = import.meta.env.VITE_API_URL;
 const API_URL = (RAW_API_URL && RAW_API_URL !== '[SENSITIVE]' && RAW_API_URL.startsWith('http'))
   ? RAW_API_URL
-  : (import.meta.env.PROD ? 'https://ai-sales-bot-api-vdr6.onrender.com' : 'http://localhost:8000');
+  : (import.meta.env.PROD ? 'https://api.automio.online' : 'http://localhost:8000');
 
 // Create axios instance with cookie support
 const api = axios.create({
@@ -63,6 +63,10 @@ export const auth = {
   login: (data) => api.post('/api/v1/auth/login', data),
   logout: (refreshToken) => api.post('/api/v1/auth/logout', { refresh_token: refreshToken }),
   me: () => api.get('/api/v1/auth/me'),
+  validateInvitation: (token) => api.post('/api/v1/auth/invitations/validate', { token }),
+  acceptInvitation: (data) => api.post('/api/v1/auth/invitations/accept', data),
+  requestEmailVerification: (email) => api.post('/api/v1/auth/invitations/request-verification', { email }),
+  completeEmailVerification: (token) => api.post('/api/v1/auth/invitations/verify-email', { token }),
 };
 
 // Projects API

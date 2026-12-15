@@ -20,30 +20,30 @@ export default function SystemHealthWidget({ health }) {
 
   const isAiHealthy =
     health?.ai_engine?.status === 'healthy' ||
-    health?.ai_engine?.status === 'ok' ||
-    true;
+    health?.ai_engine?.status === 'ok';
 
-  const dbLatency = health?.database?.latency_ms || (isDbHealthy ? 1.1 : 0);
+  const dbLatency = health?.database?.latency_ms;
+  const redisLatency = health?.cache?.latency_ms;
 
   const services = [
     {
       name: 'PostgreSQL Database',
       status: isDbHealthy ? 'Operational' : 'Degraded',
       variant: isDbHealthy ? 'success' : 'danger',
-      meta: `${dbLatency} ms latency`,
+      meta: dbLatency != null ? `${dbLatency} ms latency` : (isDbHealthy ? 'Connected' : 'Unavailable'),
       icon: Database,
     },
     {
       name: 'Redis Cache Layer',
       status: isRedisHealthy ? 'Operational' : 'Standby',
       variant: isRedisHealthy ? 'success' : 'warning',
-      meta: isRedisHealthy ? '0.6 ms latency' : 'In-memory fallback',
+      meta: redisLatency != null ? `${redisLatency} ms latency` : (isRedisHealthy ? 'Connected' : 'Standby'),
       icon: HardDrive,
     },
     {
       name: 'Gemini AI Model Engine',
-      status: isAiHealthy ? 'Connected' : 'Offline',
-      variant: isAiHealthy ? 'success' : 'danger',
+      status: isAiHealthy ? 'Connected' : 'Unverified',
+      variant: isAiHealthy ? 'success' : 'warning',
       meta: health?.ai_engine?.primary_model || 'gemini-2.5-flash',
       icon: Cpu,
     },

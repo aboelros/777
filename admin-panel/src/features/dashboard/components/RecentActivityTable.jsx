@@ -8,15 +8,7 @@ import Card from '@/components/ui/Card';
 import Badge from '@/components/ui/Badge';
 
 export default function RecentActivityTable({ activities = [] }) {
-  const sampleActivities = [
-    { type: 'USER_REGISTER', detail: 'New merchant account registered', user: 'store@boutique.com', time: '5m ago' },
-    { type: 'ORDER_SYNC', detail: 'Shopify order #1084 ingested ($148.00)', user: 'Fashion Hub', time: '12m ago' },
-    { type: 'AI_REPLY', detail: 'WhatsApp conversation completed autonomously', user: 'Gourmet Express', time: '18m ago' },
-    { type: 'TIER_UPGRADE', detail: 'Subscription upgraded to Professional tier', user: 'PharmaDirect', time: '34m ago' },
-    { type: 'WEBHOOK_DELIVERY', detail: 'Meta Instagram webhook dispatched (200 OK)', user: 'Electronics Lab', time: '45m ago' },
-  ];
-
-  const displayList = activities.length > 0 ? activities : sampleActivities;
+  const displayList = Array.isArray(activities) ? activities : [];
 
   return (
     <Card title="Live Platform Activity" subtitle="Real-time operational events across all tenants" noPadding>

@@ -1,10 +1,13 @@
-from typing import Optional, List
+from typing import Optional, List, TYPE_CHECKING
 from uuid import UUID
 from datetime import datetime
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, delete
 from app.core.repository import BaseRepository
 from app.domains.orders.models import Order
+
+if TYPE_CHECKING:
+    from app.core.context import TenantContext
 
 class OrderRepository(BaseRepository[Order]):
     def __init__(self, session: AsyncSession):

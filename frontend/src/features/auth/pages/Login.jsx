@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Mail, Lock, ArrowRight, AlertCircle, Shield, Eye, EyeOff } from 'lucide-react';
@@ -15,9 +15,12 @@ export default function Login() {
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const inFlightRef = useRef(false);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (inFlightRef.current || isLoading) return;
+    inFlightRef.current = true;
     setError('');
     setIsLoading(true);
 
@@ -31,6 +34,7 @@ export default function Login() {
     } catch (err) {
       setError(err.message || 'An unexpected authentication error occurred');
     } finally {
+      inFlightRef.current = false;
       setIsLoading(false);
     }
   };
@@ -84,6 +88,7 @@ export default function Login() {
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="name@company.com"
+              disabled={isLoading}
               required
             />
 
@@ -97,12 +102,14 @@ export default function Login() {
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="••••••••••••"
+                disabled={isLoading}
                 required
               />
               <button
                 type="button"
                 onClick={() => setShowPassword(!showPassword)}
-                className="absolute right-3 top-9 text-text-muted hover:text-text-primary transition-colors"
+                disabled={isLoading}
+                className="absolute right-3 top-9 text-text-muted hover:text-text-primary transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
                 aria-label="Toggle password visibility"
               >
                 {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}

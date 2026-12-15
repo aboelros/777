@@ -99,6 +99,9 @@ class WhatsAppBaileysService:
         message: str,
         message_type: str = "text",
         extra: Optional[Dict[str, Any]] = None,
+        dispatch_id: Optional[str] = None,
+        dispatch_auth: Optional[str] = None,
+        fencing_token: Optional[int] = None,
         **kwargs: Any
     ) -> Dict[str, Any]:
         """Send outbound text message through Baileys gateway (live response UNVERIFIED)."""
@@ -114,7 +117,10 @@ class WhatsAppBaileysService:
             to=jid,
             message=message,
             message_type=message_type,
-            extra=merged_extra
+            extra=merged_extra,
+            dispatch_id=dispatch_id or merged_extra.get("dispatch_id"),
+            dispatch_auth=dispatch_auth,
+            fencing_token=fencing_token,
         )
         return self._normalize_send_response(result)
 

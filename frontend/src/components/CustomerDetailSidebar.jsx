@@ -64,7 +64,7 @@ export default function CustomerDetailSidebar({ customer, onClose, onToggleAI })
                     </h3>
                     <div className="flex items-center justify-center gap-2 mt-1 text-slate-400 text-sm">
                         <PlatformIcon className="w-4 h-4" />
-                        <span>@{customer.platform_id || 'customer'}</span>
+                        <span>@{customer.customer_id || customer.id || 'customer'}</span>
                     </div>
                 </div>
             </div>

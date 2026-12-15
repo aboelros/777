@@ -275,82 +275,63 @@ If this is not an order request, set is_order to false."""
         customer_id: str,
         platform: str,
         order_data: Dict[str, Any]
-    ) -> Order:
+    ) -> Optional[Order]:
         """
-        Create an order from extracted message data.
+        Create an order from extracted message data safely via OrderIntegrityService.
+        Enforces database-authoritative pricing, atomic inventory deduction, and tenant isolation.
         """
-        # Get customer profile
+        from app.domains.ai.tools.service_order_integrity import OrderIntegrityService
+        from uuid import UUID
+
         profile = await self.get_customer_profile(customer_id)
-        
-        # Calculate total
-        total = 0.0
-        items = []
-        
-        for product_req in order_data.get("products", []):
-            # Find product by SKU or name
-            result = await self.db.execute(
-                select(Product).where(
-                    and_(
-                        Product.project_id == self.project_id,
-                        or_(
-                            Product.sku == product_req.get("matched_sku"),
-                            Product.name.ilike(f"%{product_req.get('name')}%")
-                        )
-                    )
-                )
-            )
-            product = result.scalar_one_or_none()
-            
-            if product:
-                quantity = product_req.get("quantity", 1)
-                items.append({
-                    "product_id": str(product.id),
-                    "product_name": product.name,
-                    "sku": product.sku,
-                    "price": product.price,
-                    "quantity": quantity,
-                    "subtotal": product.price * quantity
-                })
-                total += product.price * quantity
-        
-        # Create order
-        order = Order(
+        cust_uuid = profile.id if profile else None
+        if not cust_uuid:
+            try:
+                cust_uuid = UUID(customer_id)
+            except Exception:
+                cust_uuid = None
+
+        raw_products = order_data.get("products", [])
+        items_payload = []
+        for p in raw_products:
+            items_payload.append({
+                "product_id": p.get("product_id"),
+                "sku": p.get("matched_sku") or p.get("sku"),
+                "name": p.get("name"),
+                "variant_id": p.get("variant_id"),
+                "quantity": p.get("quantity", 1)
+            })
+
+        idempotency_key = order_data.get("idempotency_key") or order_data.get("external_id")
+        delivery_address = order_data.get("delivery_address")
+
+        result = await OrderIntegrityService.create_verified_order(
+            session=self.db,
             project_id=self.project_id,
-            external_id=f"SM-{datetime.utcnow().strftime('%Y%m%d%H%M%S')}",
-            provider=platform,
-            status=OrderStatus.PENDING.value,
-            customer={
-                "id": customer_id,
-                "name": profile.name if profile else "",
-                "email": profile.email if profile else "",
-                "phone": profile.phone if profile else "",
-                "platform": platform
-            },
-            items=items,
-            total=total,
-            currency="USD",
-            order_date=datetime.utcnow(),
-            extra_data={
-                "source": "social_media_message",
-                "delivery_address": order_data.get("delivery_address"),
-                "special_instructions": order_data.get("special_instructions"),
-                "urgency": order_data.get("urgency")
-            },
-            tags=["social_media", platform, "ai_created"]
+            customer_id=cust_uuid,
+            raw_items=items_payload,
+            shipping_address=delivery_address,
+            customer_name=profile.name if profile else None,
+            customer_phone=profile.phone if profile else None,
+            customer_email=profile.email if profile else None,
+            notes=order_data.get("special_instructions"),
+            idempotency_key=idempotency_key
         )
-        
-        self.db.add(order)
-        await self.db.commit()
-        await self.db.refresh(order)
-        
-        # Update customer profile
-        if profile:
-            profile.total_orders += 1
-            profile.total_spent += total
+
+        if result.get("status") != "success":
+            logger.warning("OrderIntegrityService rejected order creation", error=result.get("error"), message=result.get("message"))
+            return None
+
+        order_id = UUID(result["order_id"])
+        order_obj = (await self.db.execute(select(Order).where(Order.id == order_id))).scalar_one_or_none()
+
+        if profile and order_obj:
+            profile.total_orders = (profile.total_orders or 0) + 1
+            profile.total_spent = float(profile.total_spent or 0.0) + float(order_obj.total or 0.0)
             await self.db.commit()
-        
-        logger.info("Order created from message", order_id=str(order.id), total=total)
-        return order
+
+        logger.info("Order created from message safely via OrderIntegrityService", order_id=str(order_id))
+        return order_obj
     
     async def generate_context_aware_response(
         self,

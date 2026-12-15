@@ -20,6 +20,17 @@ coverage.xml
 .pytest_cache
 .hypothesis
 .env
+.env.*
 .venv
 *.db
 *.sqlite
+app/static/about/
+static/
+test_pg_data/
+test_pg_bin/
+scratch/
+reports/
+docs/
+tests/
+scripts/
+htmlcov/

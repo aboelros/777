@@ -4,7 +4,15 @@
 .env
 .env.local
 .env.production
+.env.pilot
+.env.staging
 .env.*.local
+.env.pilot.example
+.env.staging.example
+*.pilot.example
+*.staging.example
+*.bak
+*.bak.*
 
 # IDE
 .vscode/
@@ -60,6 +68,8 @@ frontend/dist/
 coverage/
 htmlcov/
 .coverage
+backend/test_pg_bin/
+backend/test_pg_data/
 
 # Build artifacts
 *.egg-info/
@@ -108,6 +118,11 @@ startup-support/
 *.png
 *.mp3
 *.vtt
+!frontend/public/*.png
+!frontend/src/assets/brand/*.png
+!admin-panel/public/*.png
+!admin-panel/src/assets/brand/*.png
+!automio-website/*.png
 recordings/
 temp_test_rec/
 meta_review_videos/
@@ -132,4 +147,6 @@ scripts/verify_extracted_frames.py
 scripts/automate_and_record_meta_test.py
 scripts/execute_required_app_review_test_calls.py
 scripts/inspect_meta_config.py
+scripts/ensure_test_accounts.py
+scripts/pilot_seed_constants.py
 

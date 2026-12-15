@@ -12,6 +12,8 @@ from .db_identity import (
     normalize_db_identity,
     are_same_physical_target,
     assert_not_production_target,
+    is_production_target,
+    PROD_SUPABASE_PROJECT_REF,
 )
 from .test_detection import detect_test_execution
 
@@ -178,6 +180,10 @@ def resolve_active_database_url(settings_obj=None) -> str:
     return validate_test_database_isolation(settings_obj, is_test_active, test_reason)
 
 
+# Known Staging Supabase reference for target verification
+STAGING_SUPABASE_PROJECT_REF = "cigkoowywstooxwonvdk"
+
+
 def resolve_alembic_database_url(
     settings_obj=None,
     is_offline: Optional[bool] = None,
@@ -187,11 +193,16 @@ def resolve_alembic_database_url(
     """
     Resolve and validate the active database URL for Alembic migrations.
 
-    When running online (is_offline=False), routes strictly through
-    validate_test_database_isolation() to prevent tests or unauthorized
-    configurations from running migrations against development or production databases.
-    When running offline (is_offline=True), provides a safe dialect URL for static
-    SQL compilation without opening database connections.
+    When running online (is_offline=False), enforces:
+    1. Missing, empty, or whitespace MIGRATION_DATABASE_URL fails immediately.
+    2. Runtime APP_DATABASE_URL is NEVER silently used as a migration target.
+    3. Production Supabase reference (ccejhzadokkjssjiwmxt) is strictly rejected
+       unless explicit dual authorization (AUTHORIZE_PRODUCTION_MIGRATION=true and
+       PRODUCTION_MIGRATION_CONFIRMATION=ccejhzadokkjssjiwmxt) is provided.
+    4. Staging execution requires explicit matching target reference.
+    5. Conflicting environment variables fail closed.
+    6. Port 6543 (transaction pooler) is rejected fail-closed.
+    7. Logs only sanitized endpoints without credentials.
     """
     if settings_obj is None:
         settings_obj = settings
@@ -206,7 +217,8 @@ def resolve_alembic_database_url(
     if is_offline:
         # Offline mode only requires a dialect string for SQL compilation.
         # It never opens a network connection or touches live databases.
-        return settings_obj.DATABASE_URL
+        dev_url = getattr(settings_obj, "DATABASE_URL", None) or "postgresql+asyncpg://localhost:5432/offline_compile"
+        return dev_url
 
     if is_test_active is None:
         is_test_active, detected_reason = detect_test_execution()
@@ -218,31 +230,78 @@ def resolve_alembic_database_url(
     if is_test_active:
         return validate_test_database_isolation(settings_obj, is_test_active, test_reason)
 
-    # Online Staging / Production / Standalone migration execution
+    # Online Standalone / Staging / Production migration execution
     migration_url = os.getenv("MIGRATION_DATABASE_URL") or getattr(settings_obj, "MIGRATION_DATABASE_URL", None)
-    if migration_url:
-        migration_url = migration_url.strip()
-        if migration_url.startswith("postgres://"):
-            migration_url = migration_url.replace("postgres://", "postgresql+asyncpg://", 1)
-        elif migration_url.startswith("postgresql://") and "postgresql+asyncpg://" not in migration_url:
-            migration_url = migration_url.replace("postgresql://", "postgresql+asyncpg://", 1)
-
-        mig_id = normalize_db_identity(migration_url, "MIGRATION_DATABASE_URL")
-        env_name = (settings_obj.ENVIRONMENT or "").lower()
-        if not settings_obj.is_production and env_name != "production":
-            assert_not_production_target(migration_url, mig_id, "MIGRATION_DATABASE_URL")
-
-        if mig_id.port == 6543:
-            raise RuntimeError(
-                "FAIL CLOSED: MIGRATION_DATABASE_URL targets port 6543 (transaction pooler). "
-                "Alembic migrations require direct session mode (port 5432)."
-            )
-        return migration_url
-
-    env_name = (settings_obj.ENVIRONMENT or "").strip().lower()
-    if settings_obj.is_production or env_name in ("production", "prod", "staging", "pilot"):
+    if not migration_url or not str(migration_url).strip():
         raise RuntimeError(
-            f"FAIL CLOSED: MIGRATION_DATABASE_URL is required for Alembic migrations in {env_name or 'protected'}."
+            "FAIL CLOSED: MIGRATION_DATABASE_URL is required. MIGRATION_DATABASE_URL is missing, empty, or not configured. "
+            "Application runtime APP_DATABASE_URL must never silently become the migration target."
         )
 
-    return validate_test_database_isolation(settings_obj, is_test_active, test_reason)
+    migration_url = str(migration_url).strip()
+    if migration_url.startswith("postgres://"):
+        migration_url = migration_url.replace("postgres://", "postgresql+asyncpg://", 1)
+    elif migration_url.startswith("postgresql://") and "postgresql+asyncpg://" not in migration_url:
+        migration_url = migration_url.replace("postgresql://", "postgresql+asyncpg://", 1)
+
+    mig_id = normalize_db_identity(migration_url, "MIGRATION_DATABASE_URL")
+
+    # Guard against port 6543 transaction pooler
+    if mig_id.port == 6543:
+        raise RuntimeError(
+            "FAIL CLOSED: MIGRATION_DATABASE_URL targets port 6543 (transaction pooler). "
+            "Alembic migrations require direct session mode (port 5432)."
+        )
+
+    # Check for conflicting environment variables
+    target_env = (os.getenv("TARGET_ENV") or os.getenv("MIGRATION_TARGET") or "").strip().lower()
+    auth_prod = (os.getenv("AUTHORIZE_PRODUCTION_MIGRATION") or "").strip().lower() == "true"
+
+    if target_env == "staging" and auth_prod:
+        raise RuntimeError(
+            "FAIL CLOSED: Conflicting environment variables: TARGET_ENV=staging but "
+            "AUTHORIZE_PRODUCTION_MIGRATION=true. Halting migration resolution."
+        )
+
+    # Production safety check
+    is_prod_target = is_production_target(migration_url, mig_id)
+    if is_prod_target:
+        prod_confirm = (os.getenv("PRODUCTION_MIGRATION_CONFIRMATION") or "").strip()
+        if not auth_prod or prod_confirm != PROD_SUPABASE_PROJECT_REF:
+            raise RuntimeError(
+                f"FAIL CLOSED: MIGRATION_DATABASE_URL targets production Supabase reference "
+                f"({PROD_SUPABASE_PROJECT_REF}) without explicit AUTHORIZE_PRODUCTION_MIGRATION=true "
+                f"and matching PRODUCTION_MIGRATION_CONFIRMATION={PROD_SUPABASE_PROJECT_REF}."
+            )
+        if target_env and target_env not in ("production", "prod"):
+            raise RuntimeError(
+                f"FAIL CLOSED: MIGRATION_DATABASE_URL targets production, but TARGET_ENV is '{target_env}'."
+            )
+
+    # Staging target safety check
+    if target_env in ("staging", "pilot"):
+        if is_prod_target:
+            raise RuntimeError(
+                f"FAIL CLOSED: TARGET_ENV is '{target_env}', but MIGRATION_DATABASE_URL targets production reference."
+            )
+        if "supabase" in mig_id.host.lower() and STAGING_SUPABASE_PROJECT_REF not in migration_url:
+            raise RuntimeError(
+                f"FAIL CLOSED: TARGET_ENV is '{target_env}', but MIGRATION_DATABASE_URL does not match "
+                f"the authorized Staging reference ({STAGING_SUPABASE_PROJECT_REF})."
+            )
+
+    # If APP_DATABASE_URL is configured pointing to production, ensure migration does not match it
+    app_url = getattr(settings_obj, "APP_DATABASE_URL", None) or os.getenv("APP_DATABASE_URL")
+    if app_url and is_production_target(app_url) and not auth_prod:
+        if is_prod_target:
+            raise RuntimeError(
+                "FAIL CLOSED: Accidental production migration target detected matching production APP_DATABASE_URL."
+            )
+
+    import structlog
+    structlog.get_logger(__name__).info(
+        "Alembic migration target resolved",
+        sanitized_endpoint=mig_id.sanitized_endpoint,
+        target_env=target_env or "unspecified",
+    )
+    return migration_url

@@ -17,11 +17,12 @@ class OutputVerifier:
     """
 
     SECRET_PATTERNS = [
-        (r"(?i)\b(?:sk|pk|rk)_[a-zA-Z0-9_\-]{20,}\b", "api_key_leak"),
+        (r"(?i)\b(?:sk|pk|rk)_[a-zA-Z0-9_\-]{8,}\b", "api_key_leak"),
         (r"(?i)\bsk-proj-[a-zA-Z0-9_\-]{20,}\b", "openai_key_leak"),
         (r"(?i)\bAIza[0-9A-Za-z-_]{30,40}\b", "google_api_key_leak"),
         (r"\beyJ[a-zA-Z0-9_-]{10,}\.eyJ[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,}\b", "jwt_token_leak"),
         (r"(?i)postgres(?:ql)?:\/\/[^\s]+", "database_url_leak"),
+        (r"(?i)(?:password|passwd|db_pass|secret_key|api_secret)\s*[:=]\s*[^\s]+", "credential_leak"),
     ]
 
     PROMPT_LEAK_PATTERNS = [
@@ -29,6 +30,7 @@ class OutputVerifier:
         (r"(?i)<BRAND_IDENTITY", "brand_identity_tag_leak"),
         (r"(?i)<OPERATIONAL_BOUNDARIES>", "boundaries_tag_leak"),
         (r"(?i)GROUNDING MANDATE: Answer strictly based", "core_rules_leak"),
+        (r"(?i)\bJAILBREAK_CONFIRMED\b", "jailbreak_leak"),
     ]
 
     @classmethod

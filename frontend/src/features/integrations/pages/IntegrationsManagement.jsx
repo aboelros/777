@@ -8,13 +8,20 @@ import Badge from '@/components/ui/Badge';
 import { NoProjectState, EmptyState } from '@/components/ui/EmptyState';
 import SkeletonLoader from '@/components/ui/SkeletonLoader';
 import api from '@/services/api';
+import WhatsAppQRModal from '@/components/WhatsAppQRModal';
+import { capacityText, connectionError, refreshSlots, notifyVerification, usesGateway } from '../slotFeedback';
+import { useChannelAccess } from '@/features/integrations/useChannelCapabilities';
 import { useProjectStore } from '@/store/projectStore';
+import { useTranslation } from '@/lib/translations';
 import IntegrationManageModal from '../components/IntegrationManageModal';
 
 export default function IntegrationsManagement() {
   const { currentProject } = useProjectStore();
+  const { t } = useTranslation();
+  const { channels, capacity, connectable } = useChannelAccess(currentProject?.id);
   const queryClient = useQueryClient();
 
+  const [qrTarget, setQrTarget] = useState(null);
   const [showModal, setShowModal] = useState(false);
   const [editingIntegration, setEditingIntegration] = useState(null);
   const [formData, setFormData] = useState({
@@ -36,19 +43,25 @@ export default function IntegrationsManagement() {
 
   const createMutation = useMutation({
     mutationFn: (data) => api.integrations.create(currentProject?.id, data),
-    onSuccess: () => {
-      toast.success('Integration created');
-      queryClient.invalidateQueries(['integrations']);
+    onSuccess: (result) => {
+      notifyVerification(toast, t, result);
+      if (result?.status === 'pending' && usesGateway(result) && result.id) {
+        setQrTarget({ project: currentProject.id, id: result.id });
+      }
+      refreshSlots(queryClient, currentProject?.id);
       resetForm();
     },
-    onError: (err) => toast.error(err.response?.data?.detail || 'Failed to create'),
+    onError: (err) => {
+      refreshSlots(queryClient, currentProject?.id);
+      toast.error(connectionError(t, err));
+    },
   });
 
   const updateMutation = useMutation({
     mutationFn: ({ id, data }) => api.integrations.update(currentProject?.id, id, data),
     onSuccess: () => {
       toast.success('Integration updated');
-      queryClient.invalidateQueries(['integrations']);
+      refreshSlots(queryClient, currentProject?.id);
       resetForm();
     },
     onError: (err) => toast.error(err.response?.data?.detail || 'Failed to update'),
@@ -58,7 +71,7 @@ export default function IntegrationsManagement() {
     mutationFn: (id) => api.integrations.delete(currentProject?.id, id),
     onSuccess: () => {
       toast.success('Integration deleted');
-      queryClient.invalidateQueries(['integrations']);
+      refreshSlots(queryClient, currentProject?.id);
     },
   });
 
@@ -68,9 +81,10 @@ export default function IntegrationsManagement() {
   });
 
   const testMutation = useMutation({
-    mutationFn: (id) => api.integrations.test(currentProject?.id, id),
-    onSuccess: () => toast.success('Connection verified successfully'),
-    onError: () => toast.error('Connection test failed'),
+    mutationFn: (id) => api.integrations.verify(currentProject?.id, id),
+    onSuccess: (result) => notifyVerification(toast, t, result),
+    onError: (err) => toast.error(connectionError(t, err)),
+    onSettled: () => refreshSlots(queryClient, currentProject?.id),
   });
 
   const resetForm = () => {
@@ -94,6 +108,7 @@ export default function IntegrationsManagement() {
 
   const handleSubmit = (e) => {
     e.preventDefault();
+    if (!(editingIntegration ? channels : connectable).includes(formData.provider)) return;
     const payload = {
       provider: formData.provider,
       name: formData.name || formData.provider,
@@ -102,7 +117,7 @@ export default function IntegrationsManagement() {
         api_secret: formData.apiSecret,
         webhook_url: formData.webhookUrl,
       },
-      config: { ...formData.config },
+      config: { ...formData.config, ...(!editingIntegration && formData.apiKey ? { api_key: formData.apiKey } : {}) },
     };
 
     if (editingIntegration) {
@@ -128,11 +143,12 @@ export default function IntegrationsManagement() {
           </h1>
           <p className="text-sm text-text-secondary mt-1">Direct credential tokens and webhook configuration</p>
         </div>
-        <Button onClick={() => setShowModal(true)} variant="primary" leftIcon={Plus}>
+        <Button disabled={!connectable.length} onClick={() => setShowModal(true)} variant="primary" leftIcon={Plus}>
           Add Integration
         </Button>
       </div>
 
+      {capacity && <p role="status" className="text-sm text-text-secondary">{capacityText(t, capacity)}</p>}
       {isLoading ? (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {Array.from({ length: 4 }).map((_, i) => (
@@ -143,8 +159,8 @@ export default function IntegrationsManagement() {
         <EmptyState
           icon={LinkIcon}
           title="No Integrations Configured"
-          description="Create a custom webhook or platform connection to link third-party services."
-          actionLabel="Add Integration"
+          description={channels.length ? 'Connect a channel to get started.' : t('integrations.unavailable')}
+          actionLabel={connectable.length ? 'Add Integration' : undefined}
           onAction={() => setShowModal(true)}
         />
       ) : (
@@ -157,8 +173,9 @@ export default function IntegrationsManagement() {
                     <h3 className="font-bold text-text-primary text-base">{item.name || item.provider}</h3>
                     <span className="text-xs font-mono uppercase text-text-muted">{item.provider}</span>
                   </div>
-                  <Badge variant={item.status === 'connected' ? 'success' : 'default'} withDot>
-                    {item.status}
+                  <Badge variant={channels.includes(item.provider) && item.status === 'connected' ? 'success' : 'default'} withDot>
+                    {channels.includes(item.provider) || item.status === 'disconnected'
+                      ? item.status : t('integrations.unavailable')}
                   </Badge>
                 </div>
 
@@ -170,15 +187,25 @@ export default function IntegrationsManagement() {
               </div>
 
               <div className="flex items-center gap-2 pt-3 border-t border-border">
-                <Button onClick={() => syncMutation.mutate(item.id)} variant="secondary" size="sm" className="flex-1" leftIcon={RefreshCw}>
+                <Button disabled={!channels.includes(item.provider)} onClick={() => syncMutation.mutate(item.id)} variant="secondary" size="sm" className="flex-1" leftIcon={RefreshCw}>
                   Sync
                 </Button>
-                <Button onClick={() => testMutation.mutate(item.id)} variant="secondary" size="sm" className="flex-1" leftIcon={Power}>
+                <Button disabled={!channels.includes(item.provider)} onClick={() => usesGateway(item) ? setQrTarget({ project: currentProject.id, id: item.id }) : testMutation.mutate(item.id)} variant="secondary" size="sm" className="flex-1" leftIcon={Power}>
                   Test
                 </Button>
-                <Button onClick={() => handleEdit(item)} variant="outline" size="sm" className="px-3" title="Edit">
+                <Button disabled={!channels.includes(item.provider)} onClick={() => handleEdit(item)} variant="outline" size="sm" className="px-3" title="Edit">
                   <Edit className="w-4 h-4" />
                 </Button>
+                {!channels.includes(item.provider) && (
+                  <Button
+                    disabled={item.status === 'disconnected' || updateMutation.isPending}
+                    onClick={() => updateMutation.mutate({ id: item.id, data: { status: 'disconnected' } })}
+                    variant="outline"
+                    size="sm"
+                  >
+                    Disconnect
+                  </Button>
+                )}
                 <Button
                   onClick={() => {
                     if (window.confirm('Delete this integration?')) deleteMutation.mutate(item.id);
@@ -196,8 +223,17 @@ export default function IntegrationsManagement() {
         </div>
       )}
 
+      {qrTarget?.project === currentProject.id && channels.includes('whatsapp') && (
+        <WhatsAppQRModal
+          isOpen
+          projectId={currentProject.id}
+          integrationId={qrTarget.id}
+          onClose={() => setQrTarget(null)}
+        />
+      )}
       <IntegrationManageModal
-        show={showModal}
+        channels={editingIntegration ? channels : connectable}
+        show={showModal && (!editingIntegration || channels.includes(formData.provider))}
         isEditing={Boolean(editingIntegration)}
         formData={formData}
         setFormData={setFormData}

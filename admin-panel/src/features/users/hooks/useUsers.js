@@ -17,51 +17,8 @@ export function useUsers(searchQuery = '', page = 1) {
       const res = await adminApi.getUsers(searchQuery, page);
       setUsers(res.data);
     } catch (err) {
-      console.warn('Failed to fetch live users, applying fallback merchant registry:', err);
-      // Fallback registry for merchant accounts during service upgrades
-      setUsers([
-        {
-          id: 'b95f259a-c1d6-486a-8e3a-23b5f50ca1f5',
-          email: 'test@aisales.local',
-          name: 'Admin Test',
-          role: 'admin',
-          is_active: true,
-          created_at: new Date().toISOString(),
-        },
-        {
-          id: 'e94b98e0-d7ef-48a7-9656-94091c4de478',
-          email: 'meta.reviewer1@automio.online',
-          name: 'Apex Fashion Admin',
-          role: 'user',
-          is_active: true,
-          created_at: new Date().toISOString(),
-        },
-        {
-          id: '713888f1-3621-4e54-87ad-33d452a0b734',
-          email: 'meta.reviewer2@automio.online',
-          name: 'Gourmet Roastery Admin',
-          role: 'user',
-          is_active: true,
-          created_at: new Date().toISOString(),
-        },
-        {
-          id: 'c72231b3-aacb-4502-a6aa-3e02e3ea2057',
-          email: 'meta.reviewer3@automio.online',
-          name: 'Nova Electronics Admin',
-          role: 'user',
-          is_active: true,
-          created_at: new Date().toISOString(),
-        },
-        {
-          id: '390587f8-e4d4-4fc6-b7e9-23a41686b8b2',
-          email: 'meta.reviewer4@automio.online',
-          name: 'Aura BioWellness Admin',
-          role: 'user',
-          is_active: true,
-          created_at: new Date().toISOString(),
-        },
-      ]);
-      setError(null);
+      setUsers([]);
+      setError(err?.response?.data?.detail || err?.message || 'Failed to load users');
     } finally {
       setLoading(false);
     }
@@ -92,14 +49,48 @@ export function useUsers(searchQuery = '', page = 1) {
     await fetchUsers();
   };
 
+  const [invitations, setInvitations] = useState([]);
+
+  const fetchInvitations = async () => {
+    try {
+      const res = await adminApi.getInvitations();
+      setInvitations(Array.isArray(res.data) ? res.data : []);
+    } catch {
+      setInvitations([]);
+    }
+  };
+
+  const inviteUser = async (payload) => {
+    const res = await adminApi.createInvitation(payload);
+    await fetchInvitations();
+    return res.data;
+  };
+
+  const resendInvitation = async (invitationId) => {
+    const res = await adminApi.resendInvitation(invitationId);
+    await fetchInvitations();
+    return res.data;
+  };
+
+  const revokeInvitation = async (invitationId) => {
+    const res = await adminApi.revokeInvitation(invitationId);
+    await fetchInvitations();
+    return res.data;
+  };
+
   return {
     users,
+    invitations,
     loading,
     error,
     refetch: fetchUsers,
+    fetchInvitations,
     createUser,
     updateUser,
     resetPassword,
     deleteUser,
+    inviteUser,
+    resendInvitation,
+    revokeInvitation,
   };
 }

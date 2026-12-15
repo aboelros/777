@@ -8,6 +8,7 @@ from sqlalchemy import select, func
 from app.domains.integrations.models import OAuthState, Integration
 from app.domains.integrations.oauth_state_service import OAuthStateService
 from app.core.database import AsyncSessionLocal
+from tests.db_test_config import set_tenant_seed_context
 from httpx import ASGITransport
 from app.main import app
 from unittest.mock import patch
@@ -34,31 +35,33 @@ async def setup_test_data_local():
             password_hash=get_password_hash("testpass"),
             is_active=True
         )
-        db.add(user_a)
-        
-        user_b = User(
-            id=uuid.uuid4(),
-            email=f"b_{uuid.uuid4()}@test.com",
-            password_hash=get_password_hash("testpass"),
-            is_active=True
-        )
-        db.add(user_b)
-        await db.flush()
-        
         proj_a = Project(
             id=uuid.uuid4(),
             name="Project A",
             project_code=f"PA_{uuid.uuid4().hex[:8]}",
             owner_id=user_a.id,
         )
+        await set_tenant_seed_context(db, user_id=user_a.id, project_id=proj_a.id)
+        db.add(user_a)
+        await db.flush()
         db.add(proj_a)
-        
+        await db.flush()
+
+        user_b = User(
+            id=uuid.uuid4(),
+            email=f"b_{uuid.uuid4()}@test.com",
+            password_hash=get_password_hash("testpass"),
+            is_active=True
+        )
         proj_b = Project(
             id=uuid.uuid4(),
             name="Project B",
             project_code=f"PB_{uuid.uuid4().hex[:8]}",
             owner_id=user_b.id,
         )
+        await set_tenant_seed_context(db, user_id=user_b.id, project_id=proj_b.id)
+        db.add(user_b)
+        await db.flush()
         db.add(proj_b)
         await db.commit()
         
@@ -82,26 +85,32 @@ async def test_oauth_state_service_atomic_consumption():
     provider = "facebook"
     
     async with AsyncSessionLocal() as db:
+        await set_tenant_seed_context(db, user_id=user_id, project_id=project_id)
         state_token = await OAuthStateService.create_state(
             db=db, project_id=project_id, user_id=user_id, provider=provider
         )
         
         # A: Valid state
+        await set_tenant_seed_context(db, user_id=user_id, project_id=project_id)
         consumed_state = await OAuthStateService.consume_state(db, state_token, provider)
         assert consumed_state is not None
         assert consumed_state.project_id == project_id
         
         # E: Replay
+        await set_tenant_seed_context(db, user_id=user_id, project_id=project_id)
         second_consume = await OAuthStateService.consume_state(db, state_token, provider)
         assert second_consume is None
         
         # F: Wrong provider
+        await set_tenant_seed_context(db, user_id=user_id, project_id=project_id)
         state_token2 = await OAuthStateService.create_state(db=db, project_id=project_id, user_id=user_id, provider=provider)
+        await set_tenant_seed_context(db, user_id=user_id, project_id=project_id)
         wrong_provider = await OAuthStateService.consume_state(db, state_token2, "tiktok")
         assert wrong_provider is None
         
         # D: Expired state
         token3 = OAuthStateService._generate_token()
+        await set_tenant_seed_context(db, user_id=user_id, project_id=project_id)
         expired_state = OAuthState(
             project_id=project_id, user_id=user_id, provider=provider,
             state_token=token3, expires_at=datetime.now(timezone.utc) - timedelta(minutes=5)
@@ -109,6 +118,7 @@ async def test_oauth_state_service_atomic_consumption():
         db.add(expired_state)
         await db.commit()
         
+        await set_tenant_seed_context(db, user_id=user_id, project_id=project_id)
         expired_consume = await OAuthStateService.consume_state(db, token3, provider)
         assert expired_consume is None
 
@@ -148,6 +158,7 @@ async def test_oauth_api_cross_tenant_state():
     data = await setup_test_data_local()
     
     async with AsyncSessionLocal() as db:
+        await set_tenant_seed_context(db, user_id=data['user_b_id'], project_id=data['project_b_id'])
         state_token_b = await OAuthStateService.create_state(
             db,
             project_id=data['project_b_id'],
@@ -180,6 +191,7 @@ async def test_oauth_api_wrong_user():
     # G: Wrong user (User B trying to consume User A's state on Project A, assuming User B has access to Project A)
     # Actually, we can test just user mismatch
     async with AsyncSessionLocal() as db:
+        await set_tenant_seed_context(db, user_id=data['user_a_id'], project_id=data['project_a_id'])
         state_token_a = await OAuthStateService.create_state(
             db,
             project_id=data['project_a_id'],
@@ -209,6 +221,7 @@ async def test_oauth_api_concurrent_consumption():
     data = await setup_test_data_local()
     
     async with AsyncSessionLocal() as db:
+        await set_tenant_seed_context(db, user_id=data['user_a_id'], project_id=data['project_a_id'])
         state_token = await OAuthStateService.create_state(
             db,
             project_id=data['project_a_id'],

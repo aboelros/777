@@ -3,6 +3,8 @@ import asyncio
 from uuid import uuid4
 from sqlalchemy import select, func
 from app.core.database import AsyncSessionLocal
+from app.core.tenant_session import TenantSession
+from tests.db_test_config import set_tenant_seed_context
 from app.db.models import Project, User
 from app.domains.customers.models import CustomerProfile
 from app.domains.messages.models import Message
@@ -20,9 +22,10 @@ async def test_webhook_concurrency_idempotency():
     
     async with AsyncSessionLocal() as db_session:
         # Create user and project
+        await set_tenant_seed_context(db_session, user_id=user_id, project_id=project_id)
         user = User(id=user_id, email=f"test_{uuid4().hex[:8]}@example.com", password_hash="hashed")
         db_session.add(user)
-        await db_session.commit()
+        await db_session.flush()
         
         project = Project(id=project_id, owner_id=user_id, project_code=f"TEST_{uuid4().hex[:4]}", name="Test")
         db_session.add(project)
@@ -71,7 +74,8 @@ async def test_webhook_concurrency_idempotency():
     # Run them concurrently with separate db sessions
     async def process_msg(msg):
         async with AsyncSessionLocal() as session:
-            proc = WebhookProcessor(session, mock_bg)
+            tenant_session = TenantSession(session, project_id)
+            proc = WebhookProcessor(tenant_session, mock_bg)
             return await proc.process_message(context, msg)
             
     await asyncio.gather(
@@ -80,6 +84,7 @@ async def test_webhook_concurrency_idempotency():
     )
     
     # Verify exactly one customer profile was created
+    await set_tenant_seed_context(db_session, project_id=project_id)
     query_customers = select(CustomerProfile).where(
         CustomerProfile.project_id == project_id,
         CustomerProfile.customer_id == sender_id
@@ -123,6 +128,7 @@ async def test_webhook_concurrency_idempotency():
 
     # Clean up with raw SQL to avoid cascade errors on missing tables
     from sqlalchemy import text
+    await set_tenant_seed_context(db_session, user_id=user_id, project_id=project_id)
     await db_session.execute(text("DELETE FROM customer_profiles WHERE project_id = :p"), {"p": project_id})
     await db_session.execute(text("DELETE FROM messages WHERE project_id = :p"), {"p": project_id})
     await db_session.execute(text("DELETE FROM projects WHERE id = :p"), {"p": project_id})

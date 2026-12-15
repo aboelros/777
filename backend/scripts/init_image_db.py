@@ -8,11 +8,9 @@ import sys
 sys.path.append(os.path.join(os.getcwd(), "app"))
 
 async def init_image_db():
-    # Priority 1: Environment Variable
-    # Priority 2: Hardcoded Fallback (Corrected for current Supabase)
     db_url = os.getenv("IMAGE_STORAGE_DATABASE_URL")
     if not db_url:
-        db_url = "postgresql+asyncpg://postgres.mrwmqimafmpywckflpoi:ana_b7b_noranty@aws-1-eu-west-1.pooler.supabase.com:6543/postgres"
+        raise RuntimeError("IMAGE_STORAGE_DATABASE_URL is required")
     
     display_url = db_url.split('@')[1] if '@' in db_url else db_url
     print(f"🚀 Initializing image database at: {display_url}")

@@ -19,6 +19,12 @@ def _isolated_mock_test_env(monkeypatch: pytest.MonkeyPatch):
     import app.db.models  # noqa: F401
     from app.core.config import get_settings
     get_settings.cache_clear()
+    class _Meter:
+        token = None
+        owner = None
+        async def reserve(self): pass
+        async def settle(self, _state): pass
+    monkeypatch.setattr("app.services.subscription_service.SubscriptionService.meter", lambda *_args: _Meter())
     yield
     get_settings.cache_clear()
 

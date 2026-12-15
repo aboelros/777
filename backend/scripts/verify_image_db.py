@@ -6,7 +6,9 @@ from sqlalchemy import text
 
 # Test script for image storage
 async def verify_image_db():
-    db_url = "postgresql+asyncpg://postgres.mrwmqimafmpywckflpoi:ana_b7b_noranty@aws-1-eu-west-1.pooler.supabase.com:6543/postgres"
+    db_url = os.getenv("IMAGE_STORAGE_DATABASE_URL")
+    if not db_url:
+        raise RuntimeError("IMAGE_STORAGE_DATABASE_URL is required")
     engine = create_async_engine(db_url)
     
     try:

@@ -9,8 +9,7 @@ import Button from '@/components/ui/Button';
 
 export default function PlatformTogglesForm({ settings, onSave }) {
   const [formData, setFormData] = useState({
-    maintenance_mode: false,
-    user_registration_enabled: true,
+    user_registration_enabled: false,
     default_free_messages: 100,
     default_free_orders: 10,
     system_announcement: '',
@@ -21,8 +20,7 @@ export default function PlatformTogglesForm({ settings, onSave }) {
   useEffect(() => {
     if (settings) {
       setFormData({
-        maintenance_mode: settings.maintenance_mode ?? false,
-        user_registration_enabled: settings.user_registration_enabled ?? true,
+        user_registration_enabled: settings.user_registration_enabled ?? false,
         default_free_messages: settings.default_free_messages ?? 100,
         default_free_orders: settings.default_free_orders ?? 10,
         system_announcement: settings.system_announcement ?? '',
@@ -36,7 +34,6 @@ export default function PlatformTogglesForm({ settings, onSave }) {
       setLoading(true);
       setSaved(false);
       await onSave({
-        maintenance_mode: formData.maintenance_mode,
         user_registration_enabled: formData.user_registration_enabled,
         default_free_messages: Number(formData.default_free_messages),
         default_free_orders: Number(formData.default_free_orders),
@@ -60,21 +57,20 @@ export default function PlatformTogglesForm({ settings, onSave }) {
         )}
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '1rem', background: 'rgba(255, 255, 255, 0.02)', border: '1px solid var(--border)', borderRadius: 'var(--radius-md)' }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '1rem', background: 'rgba(239, 68, 68, 0.05)', border: '1px solid var(--border)', borderRadius: 'var(--radius-md)' }}>
             <div>
               <div style={{ fontWeight: 600, color: 'var(--text-primary)', fontSize: '0.9rem' }}>
-                Maintenance Mode
+                Global Emergency Stop (Isolated Control)
               </div>
               <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-                When active, non-admin users will see a maintenance notice.
+                {settings?.emergency_stop_env_locked
+                  ? 'Environment override GLOBAL_EMERGENCY_STOP=1 is active; Redis changes cannot disable emergency stop.'
+                  : 'Emergency stop is isolated from generic settings and requires dedicated confirmation + audit reason.'}
               </div>
             </div>
-            <input
-              type="checkbox"
-              checked={formData.maintenance_mode}
-              onChange={(e) => setFormData({ ...formData, maintenance_mode: e.target.checked })}
-              style={{ width: '18px', height: '18px', accentColor: 'var(--danger)', cursor: 'pointer' }}
-            />
+            <span style={{ fontSize: '0.75rem', fontWeight: 700, color: settings?.emergency_stop_active ? 'var(--danger)' : '#10B981' }}>
+              {settings?.emergency_stop_active ? 'HALTED' : 'RUNNING'}
+            </span>
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '1rem', background: 'rgba(255, 255, 255, 0.02)', border: '1px solid var(--border)', borderRadius: 'var(--radius-md)' }}>

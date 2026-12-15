@@ -22,26 +22,14 @@ if ($envContent -match "AUTH_DATABASE_URL" -and $envContent -match "APP_DATABASE
 
 Write-Host "📝 Adding dual database configuration..." -ForegroundColor Yellow
 
-# Get existing DATABASE_URL if it exists
-$existingDb = ""
-if ($envContent -match "DATABASE_URL=(.+)") {
-    $existingDb = $matches[1].Trim()
-    Write-Host "Found existing DATABASE_URL: $existingDb" -ForegroundColor Gray
+# Require explicit connection URLs; never embed or print database passwords.
+$authDb = $env:AUTH_DATABASE_URL
+$appDb = $env:APP_DATABASE_URL
+if ([string]::IsNullOrWhiteSpace($authDb) -or [string]::IsNullOrWhiteSpace($appDb)) {
+    throw "Set AUTH_DATABASE_URL and APP_DATABASE_URL in the process environment before running this script."
 }
-
-# Default values
-$authDb = "postgresql+asyncpg://aisales:changeme@postgres:5432/aisales_auth"
-$appDb = "postgresql+asyncpg://aisales:changeme@postgres:5432/aisales_app"
-
-# If existing DATABASE_URL found, derive from it
-if ($existingDb -ne "") {
-    # Replace database name
-    $authDb = $existingDb -replace "/aisales$", "/aisales_auth"
-    $appDb = $existingDb -replace "/aisales$", "/aisales_app"
-}
-
 # Comment out old DATABASE_URL
-$envContent = $envContent -replace "^DATABASE_URL=", "# DATABASE_URL="
+$envContent = $envContent -replace "(?m)^DATABASE_URL=", "# DATABASE_URL="
 
 # Add new database URLs after the commented line
 $newConfig = @"

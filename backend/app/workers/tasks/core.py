@@ -58,7 +58,15 @@ class DatabaseTask(Task):
 
     def after_return(self, *args, **kwargs):
         if self._db is not None:
-            self._db.close()
+            import inspect
+            db = self._db
+            self._db = None
+            try:
+                close_res = db.close()
+                if inspect.isawaitable(close_res):
+                    self.run_coro(close_res)
+            except Exception as exc:
+                logger.warning("Failed to close task async session", error=str(exc))
 
 
 @celery_app.task(name="app.workers.tasks.sync_shopify_orders", bind=True, base=DatabaseTask)
@@ -85,12 +93,24 @@ def sync_shopify_orders(self, project_id: str = None, integration_id: str = None
             query = query.where(Integration.id == integration_id)
 
         async with self.discovery_db() as sdb:
+            from app.services.integration_policy_service import is_provider_globally_enabled
+            if not await is_provider_globally_enabled(sdb, "shopify"):
+                logger.info("Shopify order sync skipped: shopify globally disabled")
+                return {"status": "halted", "reason": "integration_disabled", "provider": "shopify"}
             result = await sdb.execute(query)
             discovered_integrations = result.all()
 
         for integ_id, proj_id in discovered_integrations:
             try:
                 async with self.tenant_db(proj_id) as tdb:
+                    from app.services.integration_policy_service import is_integration_enabled
+                    if not await is_integration_enabled(tdb, proj_id, "shopify"):
+                        logger.info(
+                            "Shopify order sync skipped: shopify disabled for account",
+                            project_id=str(proj_id),
+                            integration_id=str(integ_id),
+                        )
+                        continue
                     res = await tdb.execute(
                         select(Integration)
                         .where(Integration.id == integ_id)
@@ -170,10 +190,16 @@ def sync_integration(self, integration_id: str):
     return {"status": "completed", "integration_id": integration_id}
 
 
-@celery_app.task(name="app.workers.tasks.send_message_task", bind=True, base=DatabaseTask)
+@celery_app.task(
+    name="app.workers.tasks.send_message_task",
+    bind=True,
+    base=DatabaseTask,
+    acks_late=True,
+    reject_on_worker_lost=True,
+)
 def send_message_task(self, project_id: str, message_id: str):
     """
-    Send a queued message via the appropriate provider.
+    Send a queued message via the appropriate provider using atomic SQL claims and fencing tokens.
 
     Args:
         project_id: UUID of the project
@@ -182,213 +208,341 @@ def send_message_task(self, project_id: str, message_id: str):
     logger.info("Sending message", message_id=message_id, project_id=project_id)
 
     import asyncio
-    from app.services.integrations.whatsapp import WhatsAppService
+    import os
+    import socket
+    from app.services.message_dispatch_protocol import (
+        atomic_claim_message_dispatch,
+        fenced_complete_message_dispatch,
+        fenced_fail_message_dispatch,
+    )
+
+    lease_owner = f"{socket.gethostname()}:{os.getpid()}:{getattr(self.request, 'id', 'sync')}"
 
     async def _send():
+        from app.services.emergency_stop import is_emergency_stop_active
+        if await is_emergency_stop_active():
+            logger.warning("send_message_task halted by global emergency stop", message_id=message_id)
+            return {"status": "halted", "reason": "global_emergency_stop"}
+
         async with self.tenant_db(project_id) as db:
-            # Load message
-            result = await db.execute(
-                select(Message)
-                .where(Message.id == message_id)
-                .where(Message.project_id == project_id)
+            claimed, msg_data, reject_reason = await atomic_claim_message_dispatch(
+                db=db,
+                project_id=project_id,
+                message_id=message_id,
+                lease_owner=lease_owner,
+                lease_seconds=60,
             )
-            message = result.scalar_one_or_none()
 
-            if not message:
-                logger.error("Message not found", message_id=message_id)
-                return {"status": "failed", "error": "Message not found"}
-
-            if message.status == "sent":
-                logger.info("Message already sent", message_id=message_id)
-                return {"status": "skipped", "reason": "Already sent"}
-
-            sender_meta = message.sender if isinstance(message.sender, dict) else {}
-            sender_type = str(sender_meta.get("type") or "").strip().lower()
-            if (
-                sender_type != "human"
-                or not sender_meta.get("user_id")
-                or message.direction != MessageDirection.OUTBOUND
-            ):
+            if not claimed:
+                if reject_reason == "integration_disabled":
+                    return {"status": "halted", "reason": reject_reason}
+                if reject_reason == "not_found":
+                    logger.error("Message not found", message_id=message_id)
+                    return {"status": "failed", "error": "Message not found"}
+                if reject_reason == "durable_dispatch_authorization_required":
+                    logger.warning(
+                        "Direct send_message_task rejected without explicit human provenance",
+                        message_id=message_id,
+                        project_id=project_id,
+                    )
+                    return {"status": "rejected", "reason": reject_reason}
+                if reject_reason == "already_sent":
+                    logger.info("Message already sent", message_id=message_id)
+                    return {"status": "skipped", "reason": "Already sent"}
                 logger.warning(
-                    "Direct send_message_task rejected without explicit human provenance",
+                    "send_message_task claim skipped",
                     message_id=message_id,
                     project_id=project_id,
-                    sender_type=sender_type or None,
+                    reason=reject_reason,
                 )
-                if message.status == "queued":
-                    message.status = "failed"
-                    message.error_message = "durable_dispatch_authorization_required"
-                    await db.commit()
-                return {"status": "rejected", "reason": "durable_dispatch_authorization_required"}
+                return {"status": "skipped", "reason": reject_reason}
 
+            fencing_token = msg_data["fencing_token"]
+            from app.services.integration_policy_service import normalize_provider
+            msg_provider = normalize_provider(msg_data["platform"] or msg_data["provider"])
+            msg_content = msg_data["content"]
+            msg_recipient = msg_data["recipient"]
+
+            external_id = None
+            meta_unknown = None
             try:
                 # Get integration credentials
                 result = await db.execute(
                     select(Integration)
-                    .where(Integration.project_id == message.project_id)
-                    .where(Integration.provider == message.provider)
+                    .where(Integration.project_id == project_id)
+                    .where(Integration.provider == msg_provider)
                     .where(Integration.status == IntegrationStatus.CONNECTED)
                 )
                 integration = result.scalar_one_or_none()
 
                 if not integration:
-                    raise Exception(f"No active integration for provider {message.provider}")
+                    raise Exception(f"No active integration for provider {msg_provider}")
 
                 creds = integration.config or {}
 
-                # Send via provider
-                # Handle standardized Meta provider
-                provider = message.provider
-                platform = message.platform or provider
+                # Recheck after claim commit before contacting the provider.
+                routing_key = msg_provider
 
-                if provider == "meta" or provider in ["instagram", "facebook", "whatsapp"]:
-                    # Use platform for specific client routing
-                    routing_key = platform
-                else:
-                    routing_key = provider
+                from app.services.integration_policy_service import is_integration_enabled
+                if not await is_integration_enabled(db, project_id, routing_key):
+                    await fenced_fail_message_dispatch(
+                        db=db,
+                        project_id=project_id,
+                        message_id=message_id,
+                        fencing_token=fencing_token,
+                        error_message=f"integration_disabled:{routing_key}",
+                        is_uncertain=False,
+                    )
+                    return {"status": "halted", "reason": "integration_disabled", "provider": routing_key}
 
                 if routing_key == "whatsapp":
-                    # Use Baileys service for QR code/linked device
-                    from app.services.integrations.whatsapp_baileys import WhatsAppBaileysService
-
-                    # Get session ID from integration extra_data
-                    session_id = (integration.extra_data or {}).get("session_id")
-                    if not session_id:
-                        raise Exception("WhatsApp session not connected. Please scan QR code first.")
-
-                    service = WhatsAppBaileysService(session_id=session_id)
-
-                    # Determine recipient phone
-                    # Try 'phone' first, then 'id'
-                    to = message.recipient.get("phone") or message.recipient.get("id")
-                    if not to:
-                        raise Exception("No recipient phone number or ID")
-
-                    response = await service.send_message(to=to, message=message.content)
-
-                    # Update message status
-                    message.status = "sent"
-                    message.external_id = response.get("message_id") or response.get("id")
-                    message.sent_at = datetime.utcnow()
+                    from app.services.integrations.whatsapp_transport import send_queued_whatsapp
+                    external_id = await send_queued_whatsapp(integration, msg_data, project_id, message_id, db)
 
                 elif routing_key == "telegram":
                     from app.services.integrations.telegram import TelegramService
 
-                    # Initialize service
                     bot_token = creds.get("api_key")
                     if not bot_token:
                         raise Exception("Telegram bot token not found in credentials")
 
                     service = TelegramService(bot_token=bot_token)
-
-                    # Determine recipient chat_id
-                    # Try 'id' first, then 'customer_id', then 'phone'
-                    chat_id = message.recipient.get("id") or message.recipient.get("customer_id") or message.recipient.get("phone")
+                    chat_id = msg_recipient.get("id") or msg_recipient.get("customer_id") or msg_recipient.get("phone")
                     if not chat_id:
                         raise Exception("No recipient chat ID found")
 
-                    response = await service.send_message(chat_id=str(chat_id), text=message.content)
+                    response = await service.send_message(chat_id=str(chat_id), text=msg_content)
+                    external_id = str(response.get("result", {}).get("message_id"))
 
-                    # Update message status
-                    message.status = "sent"
-                    message.external_id = str(response.get("result", {}).get("message_id"))
-                    message.sent_at = datetime.utcnow()
-
-                elif routing_key == "instagram":
-                    from app.services.integrations.instagram import InstagramClient
-
-                    # Initialize client
-                    client = InstagramClient(creds)
-
-                    # Send message
-                    recipient_id = message.recipient.get("id") or message.recipient.get("customer_id")
-                    if not recipient_id:
-                        raise Exception("No Instagram recipient ID found")
-
-                    response = await client.send_message(
-                        customer_id=recipient_id,
-                        message=message.content
-                    )
-
-                    if response.get("status") == "error":
-                        raise Exception(response.get("message", "Unknown error"))
-
-                    # Update message status
-                    message.status = "sent"
-                    message.external_id = response.get("id")
-                    message.sent_at = datetime.utcnow()
-
-                elif routing_key == "facebook":
+                elif routing_key in ("instagram", "facebook"):
                     from app.services.integrations.facebook import FacebookClient
+                    from app.services.integrations.instagram import InstagramClient
+                    from app.services.integrations.meta_delivery import normalize
 
-                    # Initialize client
-                    client = FacebookClient(creds)
-
-                    # Send message
-                    recipient_id = message.recipient.get("id") or message.recipient.get("customer_id")
+                    client = (FacebookClient if routing_key == "facebook" else InstagramClient)(creds)
+                    recipient_id = msg_recipient.get("id") or msg_recipient.get("customer_id")
                     if not recipient_id:
-                        raise Exception("No Facebook recipient ID found")
-
-                    response = await client.send_message(
-                        customer_id=recipient_id,
-                        message=message.content
-                    )
-
-                    if response.get("status") == "error":
-                        raise Exception(response.get("message", "Unknown error"))
-
-                    # Update message status
-                    message.status = "sent"
-                    message.external_id = response.get("id")
-                    message.sent_at = datetime.utcnow()
+                        raise ValueError("No Meta recipient ID found")
+                    meta_unknown = True
+                    response = normalize(await client.send_message(customer_id=recipient_id, message=msg_content))
+                    meta_unknown = response["delivery"] == "unknown"
+                    if response["delivery"] != "accepted":
+                        raise RuntimeError(response["message"])
+                    external_id = response["id"]
 
                 else:
-                    raise Exception(f"Unsupported provider/platform: {provider}/{platform}")
+                    raise Exception(f"Unsupported provider/platform: {msg_provider}")
 
-                await db.commit()
+                if not external_id:
+                    raise RuntimeError("Provider receipt uncertain")
+                completed = await fenced_complete_message_dispatch(
+                    db=db,
+                    project_id=project_id,
+                    message_id=message_id,
+                    fencing_token=fencing_token,
+                    external_id=external_id,
+                )
+                if not completed:
+                    logger.error("Fencing lease expired and reclaimed by another worker", message_id=message_id, fencing_token=fencing_token)
+                    return {"status": "fenced_out", "reason": "lease_expired_and_reclaimed"}
+
                 return {"status": "sent", "message_id": message_id}
 
             except Exception as e:
-                logger.error("Failed to send message", message_id=message_id, error=str(e))
-                message.status = "failed"
-                message.error_message = str(e)
-                await db.commit()
-                # Retry logic could go here
+                err_str = str(e)
+                # An accepted provider receipt must never be released on a local commit error.
+                if meta_unknown is not None:
+                    is_uncertain = bool(external_id) or meta_unknown
+                else:
+                    is_uncertain = bool(external_id) or any(
+                        x in err_str.lower()
+                        for x in ("timeout", "econnreset", "socket hang up", "uncertain", "gateway send error", "502", "504")
+                    )
+                logger.error("Failed to send message", message_id=message_id, error=err_str, is_uncertain=is_uncertain)
+
+                try:
+                    await fenced_fail_message_dispatch(
+                        db=db,
+                        project_id=project_id,
+                        message_id=message_id,
+                        fencing_token=fencing_token,
+                        error_message=err_str,
+                        is_uncertain=is_uncertain,
+                    )
+                except Exception as commit_err:
+                    logger.warning("Failed saving error status to database", error=str(commit_err))
+
+                if is_uncertain:
+                    return {"status": "uncertain", "reason": "delivery_requires_review"}
                 raise self.retry(exc=e, countdown=60, max_retries=3)
 
-    try:
-        loop = asyncio.get_event_loop()
-    except RuntimeError:
-        return asyncio.run(_send())
-    if loop.is_running():
-        return loop.run_until_complete(_send())
-    return asyncio.run(_send())
+    return self.run_coro(_send())
 
 
 @celery_app.task(name="app.workers.tasks.process_message_queue", bind=True, base=DatabaseTask)
 def process_message_queue(self):
-    """Process all queued outbound messages."""
-    logger.info("Processing message queue")
+    """Process queued outbound messages and recover stale/uncertain dispatches."""
+    logger.info("Processing message queue and stale leases")
 
     async def _process():
-        # Discovery query: read only non-sensitive IDs via scheduler_discovery_session,
-        # then delegate per-message processing to send_message_task (which uses tenant_db).
+        from sqlalchemy import text as sa_text
+        from app.core.config import settings
+        from app.services.emergency_stop import is_emergency_stop_active
+        if await is_emergency_stop_active():
+            logger.warning("process_message_queue halted by global emergency stop")
+            return {"status": "halted", "processed": 0, "reason": "global_emergency_stop"}
+        from app.services.message_dispatch_protocol import (
+            atomic_claim_recovery_lease,
+            build_dispatch_id,
+            fenced_complete_message_dispatch,
+            fenced_escalate_to_manual_review,
+            fenced_fail_message_dispatch,
+            fenced_requeue_message,
+        )
+        from app.services.whatsapp_gateway_client import (
+            GatewayDispatchStatus,
+            WhatsAppGatewayClient,
+        )
+
+        # 1. Discovery query for queued human/smart_tracker outbound messages (recovers lost Redis tasks)
         async with self.discovery_db() as sdb:
             result = await sdb.execute(
                 select(Message.id, Message.project_id)
                 .where(Message.status == "queued")
                 .where(Message.direction == MessageDirection.OUTBOUND)
-                .where(Message.sender["type"].astext == "human")
-                .limit(50)  # Process in batches
+                .where(
+                    (Message.sender["type"].astext == "human")
+                    | (
+                        (Message.sender["type"].astext == "ai_assistant")
+                        & (Message.sender["source"].astext == "smart_tracker")
+                    )
+                )
+                .limit(50)
             )
             queued_rows = result.all()
+
+            # 2. Discovery query for expired 'sending' leases and 'uncertain' dispatches due for backoff
+            stale_res = await sdb.execute(
+                sa_text("""
+                    SELECT id, project_id, platform, provider, status,
+                           COALESCE(extra_data->>'dispatch_id', '') AS dispatch_id
+                    FROM public.messages
+                    WHERE direction = 'OUTBOUND'
+                      AND (
+                          (sender->>'type') = 'human'
+                          OR ((sender->>'type') = 'ai_assistant' AND COALESCE(sender->>'source', '') = 'smart_tracker')
+                      )
+                      AND status IN ('sending', 'uncertain')
+                      AND (
+                          (extra_data->>'lease_expires_at') IS NULL
+                          OR (extra_data->>'lease_expires_at')::timestamptz < NOW()
+                      )
+                      AND (
+                          (extra_data->>'next_recovery_at') IS NULL
+                          OR (extra_data->>'next_recovery_at')::timestamptz <= NOW()
+                      )
+                    LIMIT 50;
+                """)
+            )
+            stale_rows = stale_res.fetchall() or []
 
         processed_count = 0
         for message_id, project_id in queued_rows:
             send_message_task.delay(str(project_id), str(message_id))
             processed_count += 1
 
-        return {"status": "completed", "processed": processed_count}
+        reconciled_count = 0
+        requeued_count = 0
+        escalated_count = 0
+        for stale_row in stale_rows:
+            msg_id, proj_id, msg_platform, msg_provider, orig_status, stored_dispatch_id = stale_row
+            from app.services.integration_policy_service import normalize_provider
+            routing_key = normalize_provider(msg_platform or msg_provider)
+            async with self.tenant_db(proj_id) as tdb:
+                claim = await atomic_claim_recovery_lease(
+                    tdb, proj_id, msg_id, reason=f"stale_{orig_status}_recovery"
+                )
+                if not claim:
+                    continue
+                orig_status, recovery_token, recovery_attempts, evidence = claim
+
+                if routing_key != "whatsapp":
+                    # Telegram, Instagram, Facebook lack authoritative dispatch-status lookup: never blindly resend
+                    if await fenced_escalate_to_manual_review(
+                        tdb, proj_id, msg_id, recovery_token,
+                        reason=f"unsupported_provider_status_lookup:{routing_key or msg_platform or msg_provider or 'unknown'}",
+                        last_gateway_state="unsupported_provider",
+                    ):
+                        escalated_count += 1
+                    continue
+
+                integ_res = await tdb.execute(
+                    select(Integration)
+                    .where(Integration.project_id == proj_id)
+                    .where(Integration.provider == routing_key)
+                    .where(Integration.status == IntegrationStatus.CONNECTED)
+                )
+                from sqlalchemy.exc import MultipleResultsFound
+                try:
+                    integ = integ_res.scalar_one_or_none()
+                except MultipleResultsFound:
+                    integ = None  # Ambiguous current routing requires manual review.
+                from app.services.integrations.whatsapp_transport import transport_identity
+                dispatch_id = evidence.get("dispatch_id")
+                original = evidence.get("identity")
+                reason = None
+                if not dispatch_id or dispatch_id != stored_dispatch_id or not isinstance(original, dict):
+                    reason = "missing_original_transport"
+                elif original.get("transport") != "gateway":
+                    reason = "cloud_delivery_requires_review"
+                elif not integ or original != transport_identity(integ):
+                    reason = "whatsapp_route_changed"
+                if reason:
+                    if await fenced_escalate_to_manual_review(
+                        tdb, proj_id, msg_id, recovery_token, reason=reason,
+                        last_gateway_state="unverified_transport",
+                    ):
+                        escalated_count += 1
+                    continue
+
+                session_id = original["session_id"]
+                cfg, extra = integ.config or {}, integ.extra_data or {}
+                gw = WhatsAppGatewayClient(base_url=cfg.get("base_url") or extra.get("base_url"),
+                                           api_key=cfg.get("api_key") or extra.get("api_key"))
+                try:
+                    lookup = await gw.get_dispatch_status(session_id, dispatch_id)
+                finally:
+                    await gw.aclose()
+
+                if lookup.status == GatewayDispatchStatus.FOUND_SENT:
+                    if await fenced_complete_message_dispatch(tdb, proj_id, msg_id, recovery_token, lookup.provider_message_id):
+                        reconciled_count += 1
+                elif lookup.status in (GatewayDispatchStatus.FOUND_FAILED, GatewayDispatchStatus.CONFIRMED_NOT_FOUND) and orig_status == "sending":
+                    reason_tag = "gateway_failed_retryable" if lookup.status == GatewayDispatchStatus.FOUND_FAILED else "confirmed_not_found_on_gateway"
+                    if await fenced_requeue_message(tdb, proj_id, msg_id, recovery_token, reason_tag):
+                        send_message_task.delay(str(proj_id), str(msg_id))
+                        requeued_count += 1
+                elif recovery_attempts >= settings.MAX_RECOVERY_ATTEMPTS:
+                    if await fenced_escalate_to_manual_review(
+                        tdb, proj_id, msg_id, recovery_token,
+                        reason=f"max_recovery_attempts_exceeded:{lookup.status.value}",
+                        last_gateway_state=lookup.status.value,
+                    ):
+                        escalated_count += 1
+                else:
+                    # FOUND_UNCERTAIN, FOUND_IN_PROGRESS, GATEWAY_UNAVAILABLE, GATEWAY_ERROR, INVALID_RESPONSE, or uncertain 404
+                    await fenced_fail_message_dispatch(
+                        tdb, proj_id, msg_id, recovery_token,
+                        f"gateway_status_{lookup.status.value}_pending_reconciliation",
+                        is_uncertain=True,
+                    )
+
+        summary = {"status": "completed", "processed": processed_count}
+        if reconciled_count or requeued_count or escalated_count:
+            summary["reconciled"] = reconciled_count
+            summary["requeued"] = requeued_count
+            summary["escalated"] = escalated_count
+        return summary
 
     return self.run_coro(_process())
 
@@ -732,20 +886,19 @@ def schedule_followup(
     return {"status": "scheduled"}
 
 
+@celery_app.task(name="app.workers.tasks.probe")
+def probe():
+    """Isolated, side-effect-free probe task for safe initial worker validation."""
+    return {"status": "ok", "queue": "celery_probe"}
+
+
 @celery_app.task(bind=True)
 def health_check(self):
     """Simple health check task for monitoring."""
     return {"status": "healthy", "timestamp": datetime.utcnow().isoformat()}
 
 
-# Task routing configuration
-celery_app.conf.task_routes = {
-    "app.workers.tasks.send_message_task": {"queue": "messages"},
-    "app.workers.tasks.generate_ai_response": {"queue": "ai"},
-    "app.workers.tasks.train_model": {"queue": "training"},
-    "app.workers.tasks.sync_*": {"queue": "sync"},
-    "app.workers.tasks.generate_*": {"queue": "reports"},
-}
+# Task routing is defined centrally in app.workers.celery_app.
 
 @celery_app.task(name="app.workers.tasks.generate_daily_reports", bind=True, base=DatabaseTask)
 def generate_daily_reports(self, project_ids: list = None, limit: int = 50):

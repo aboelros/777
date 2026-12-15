@@ -2,14 +2,15 @@
  * System diagnostics and security audit trail page.
  */
 
-import React from 'react';
+import React, { useState } from 'react';
 import Button from '@/components/ui/Button';
 import { useSystemStatus } from '../hooks/useSystemStatus';
 import ServiceStatusGrid from '../components/ServiceStatusGrid';
 import AuditLogsTable from '../components/AuditLogsTable';
 
 export default function SystemHealthPage() {
-  const { health, auditLogs, loading, error, refetch } = useSystemStatus();
+  const [auditPage, setAuditPage] = useState(1);
+  const { health, auditLogs, auditTotal, loading, error, refetch } = useSystemStatus(auditPage);
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem', width: '100%', minWidth: 0 }}>
@@ -41,7 +42,7 @@ export default function SystemHealthPage() {
       ) : (
         <>
           <ServiceStatusGrid health={health} />
-          <AuditLogsTable logs={auditLogs} />
+          <AuditLogsTable logs={auditLogs} page={auditPage} total={auditTotal} onPageChange={setAuditPage} />
         </>
       )}
     </div>

@@ -24,7 +24,9 @@ async def get_project_service(db: AsyncSession = Depends(get_db)) -> ProjectServ
     return ProjectService(UnitOfWork(db))
 
 
-@router.post("", response_model=ProjectResponse, status_code=status.HTTP_201_CREATED)
+from app.api.dependencies.subscription_check import check_project_limit
+
+@router.post("", response_model=ProjectResponse, status_code=status.HTTP_201_CREATED, dependencies=[Depends(check_project_limit)])
 async def create_project(
     project_data: ProjectCreate,
     user_id: str = Depends(get_current_user_id),

@@ -21,6 +21,12 @@ def _isolated_mock_test_env(monkeypatch: pytest.MonkeyPatch):
     from app.domains.ai.conversation import service_control
     get_settings.cache_clear()
     service_control._CONSUMED_TOKENS.clear()
+    class _Meter:
+        token = None
+        owner = None
+        async def reserve(self): pass
+        async def settle(self, _state): pass
+    monkeypatch.setattr("app.services.subscription_service.SubscriptionService.meter", lambda *_args: _Meter())
     yield
     service_control._CONSUMED_TOKENS.clear()
     get_settings.cache_clear()

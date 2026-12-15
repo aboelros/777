@@ -27,7 +27,19 @@ celery_app.conf.update(
     worker_prefetch_multiplier=1,
     worker_max_tasks_per_child=1000,
     broker_connection_retry_on_startup=True,
+    broker_transport_options={"visibility_timeout": 3600},
 )
+
+CELERY_PROBE_QUEUE = "celery_probe"
+CELERY_PRODUCTION_QUEUES = ("celery", "messages", "ai", "sync", "reports", "training")
+
+celery_app.conf.task_routes = {
+    "app.workers.tasks.send_message_task": {"queue": "messages"},
+    "app.workers.tasks.core.generate_ai_response": {"queue": "ai"},
+    "app.workers.tasks.core.train_model": {"queue": "training"},
+    "app.workers.tasks.sync_*": {"queue": "sync"},
+    "app.workers.tasks.generate_*": {"queue": "reports"},
+}
 
 # Periodic tasks schedule
 celery_app.conf.beat_schedule = {

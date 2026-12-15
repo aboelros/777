@@ -29,9 +29,10 @@ class CanonicalAIRuntime(AIOrchestrator):
         self.embedder = embedder
         self.clear_turn_context()
 
-    def clear_turn_context(self) -> None:
-        """Reset per-turn and dispatch lease state on the runtime instance and current task."""
-        _TURN_CTX.set(None)
+    def clear_turn_context(self, *, reset_ctx: bool = True) -> None:
+        """Reset per-turn and dispatch lease state on the runtime instance and optionally current task."""
+        if reset_ctx:
+            _TURN_CTX.set(None)
         self._active_message_id: Optional[UUID] = None
         self._active_lease_token: Optional[str] = None
         self._active_lease_required: bool = False
@@ -39,10 +40,11 @@ class CanonicalAIRuntime(AIOrchestrator):
         self._active_send_token: Optional[str] = None
         self._media_dispatch_aborted: bool = False
         self._turn_takeover_version: int = 1
+        self._last_retrieval_result: Optional[Any] = None
 
     def _new_turn_ctx(self, message_id: Optional[UUID] = None, lease_token: Optional[str] = None, lease_required: bool = False) -> Dict[str, Any]:
         """Build a fresh per-coroutine turn context dictionary."""
-        return {"message_id": message_id, "lease_token": lease_token, "lease_required": lease_required, "send_token": None, "takeover_version": 1, "media_aborted": False, "last_outcome": None}
+        return {"message_id": message_id, "lease_token": lease_token, "lease_required": lease_required, "send_token": None, "takeover_version": 1, "media_aborted": False, "last_outcome": None, "retrieval_result": None}
 
     def bind_dispatch_lease(self, message_id: Optional[UUID], lease_token: Optional[str], *, require_lease: bool = True) -> None:
         """Bind durable dispatch intent message ID and lease token into current coroutine turn context."""
@@ -80,6 +82,10 @@ class CanonicalAIRuntime(AIOrchestrator):
             if not ctrl["ai_enabled"]:
                 logger.info("Human takeover active; AI processing suspended", customer_id=str(customer_id))
                 return {"status": "ai_disabled", "message": "Human takeover active for this customer."}
+            # Policy may have changed since the webhook was accepted.
+            from app.services.integration_policy_service import is_integration_enabled
+            if not await is_integration_enabled(self.db, ctx.project_id, channel):
+                return {"status": "integration_disabled", "reason": "integration_disabled"}
             from app.domains.ai.guardrails.injection_detector import PromptInjectionDetector
             if PromptInjectionDetector.scan(message_content).is_injection:
                 await ConversationControlService.record_human_takeover(
@@ -90,6 +96,9 @@ class CanonicalAIRuntime(AIOrchestrator):
                     "status": "escalated", "needs_human": True, "reason": "adversarial_injection",
                     "response": "تم تحويل المحادثة لأحد ممثلي خدمة العملاء للرد على استفسارك بدقة.",
                 }
+            if "system" in (ctx.roles or ()) and not ctx.user_id:
+                from app.services.beta_quota import bind_worker_billing_owner
+                await bind_worker_billing_owner(self.db, ctx.project_id)
             tv = int(ctrl.get("takeover_version", 1))
             self._turn_set("takeover_version", "_turn_takeover_version", tv)
             self._turn_set("send_token", "_active_send_token", ConversationControlService.issue_ai_send_token(
@@ -112,12 +121,16 @@ class CanonicalAIRuntime(AIOrchestrator):
                 project_id=ctx.project_id, external_id=external_id, media_url=media_url, media_type=media_type
             )
             outcome = self._turn_get("last_outcome", "_last_send_outcome")
-            if outcome and outcome.get("status") == "uncertain":
+            if outcome and outcome.get("status") in ("uncertain", "quota_denied"):
                 return outcome
             return res
         finally:
             _TURN_CTX.reset(tok)
-            self.clear_turn_context()
+            # A lease bound before this call is the previous ContextVar value.
+            # Do not leave that completed turn available to later work in this task.
+            if _TURN_CTX.get() is turn_ctx:
+                _TURN_CTX.set(None)
+            self.clear_turn_context(reset_ctx=False)
 
     async def _check_inventory(self, project_id: UUID, query: str, product_id: Optional[str] = None) -> Dict[str, Any]:
         """Grounded inventory lookup via CatalogGroundingService with variant support."""
@@ -138,7 +151,32 @@ class CanonicalAIRuntime(AIOrchestrator):
         from app.domains.ai.rag.hybrid_retriever import HybridRetriever
         try:
             retriever = HybridRetriever(embedder=self.embedder)
-            res = await retriever.retrieve(session=self.db, project_id=project_id, query=query, top_k=3, min_similarity_threshold=0.25)
+            res = await retriever.retrieve(session=self.db, project_id=project_id, query=query, top_k=5, min_similarity_threshold=0.25)
+            verified_chunks = (
+                [
+                    {
+                        "chunk_id": str(c.chunk_id),
+                        "document_id": str(c.document_id),
+                        "project_id": str(c.project_id),
+                        "title": c.title,
+                        "text": c.text,
+                    }
+                    for c in (getattr(res, "chunks", None) or [])
+                ]
+                if getattr(res, "has_sufficient_evidence", False) and not getattr(res, "is_conflicting", False)
+                else []
+            )
+            self._turn_set(
+                "retrieval_result",
+                "_last_retrieval_result",
+                {
+                    "chunks": verified_chunks,
+                    "has_sufficient_evidence": getattr(res, "has_sufficient_evidence", False),
+                    "requires_clarification": getattr(res, "requires_clarification", False),
+                    "is_conflicting": getattr(res, "is_conflicting", False),
+                    "rejection_reason": getattr(res, "rejection_reason", None),
+                },
+            )
             if res.requires_clarification:
                 return f"\n\n**CUSTOMER CLARIFICATION REQUIRED:** Missing essential details ({res.rejection_reason}). Prompt customer for info; do NOT guess."
             if not res.has_sufficient_evidence:
@@ -147,6 +185,7 @@ class CanonicalAIRuntime(AIOrchestrator):
                 return f"\n\n**VERIFIED POLICIES (CONFLICTING):**\n{res.formatted_context}\n⚠️ Conflicting rules found. Ask customer for details or escalate to human."
             return f"\n\n**VERIFIED POLICIES (AUTHORITATIVE):**\n{res.formatted_context}\n⚠️ Answer strictly using the verified policies above."
         except Exception as e:
+            self._turn_set("retrieval_result", "_last_retrieval_result", None)
             logger.warning("Hybrid knowledge retrieval failed", error=str(e))
             return ""
 
@@ -165,7 +204,11 @@ class CanonicalAIRuntime(AIOrchestrator):
     def _classify_send_result(self, res: Dict[str, Any]) -> Dict[str, Any]:
         if not isinstance(res, dict) or res.get("status") != "error":
             return res
+        if res.get("delivery") == "rejected":
+            return res
         err = str(res.get("message") or "")
+        if err == "global_emergency_stop_active" or err.startswith("integration_disabled:"):
+            return res
         if any(p in err for p in _PRE_HTTP_ERROR_PREFIXES) or ("No " in err and " ID for customer" in err):
             return res
         out = {"status": "uncertain", "reason": err}
@@ -183,6 +226,12 @@ class CanonicalAIRuntime(AIOrchestrator):
                 await token_db.rollback()
                 logger.warning("Missing dispatch lease for fenced outbound send", project_id=str(project_id), customer_id=str(customer_id), message_id=str(msg_id) if msg_id else None)
                 return False, "missing_dispatch_lease"
+
+            if not token_str or not str(token_str).strip():
+                await token_db.rollback()
+                logger.warning("Missing send token for outbound AI send", project_id=str(project_id), customer_id=str(customer_id))
+                return False, "missing_send_token"
+
             authorized, reason = await ConversationControlService.validate_and_consume_token(
                 session=token_db, token_str=token_str, project_id=project_id, customer_id=customer_id, owns_session=True
             )
@@ -198,17 +247,55 @@ class CanonicalAIRuntime(AIOrchestrator):
                 await token_db.commit()
             return authorized, reason
 
+    async def _metered_send(self, project_id, send, **kwargs):
+        from app.services.subscription_service import SubscriptionService
+        from app.services.beta_quota import QuotaDenied
+        turn = _TURN_CTX.get()
+        if not turn or not turn.get("message_id"):
+            result = {"status": "quota_denied", "reason": "missing_operation"}
+            self._turn_set("last_outcome", "_last_send_outcome", result)
+            return result
+        previous = turn.get("last_outcome") or {}
+        if previous.get("status") in ("quota_denied", "uncertain"):
+            return previous
+        index = turn.get("outbound_index", 0)
+        turn["outbound_index"] = index + 1
+        operation = f"reply:{turn['message_id']}:{index}"
+        meter = SubscriptionService(self.db).meter(project_id, "messages", operation)
+        meter.owner = turn.get("billing_owner")
+        try:
+            await meter.reserve()
+        except QuotaDenied as exc:
+            result = {"status": "quota_denied", "reason": str(exc)}
+            turn["last_outcome"] = result
+            return result
+        try:
+            if meter.token:
+                from app.services.beta_quota import receipt_id
+                kwargs["quota_receipt"] = receipt_id(meter.token)
+            result = self._classify_send_result(await send(project_id=project_id, **kwargs))
+        except Exception:
+            await meter.settle("uncertain")
+            raise
+        status = result.get("status")
+        if result.get("id") and status not in ("error", "uncertain", "aborted"):
+            status = "success"
+        await meter.settle({"success": "confirmed", "error": "released",
+                            "aborted": "released"}.get(status, "uncertain"))
+        return result
+
     async def _send_message(
         self, customer_id: UUID, message: str, channel: str, project_id: Optional[UUID] = None,
         existing_message_id: Optional[UUID] = None, quick_replies: Optional[List[Dict[str, str]]] = None,
-        comment_id: Optional[str] = None
+        comment_id: Optional[str] = None, dispatch_id: Optional[str] = None,
+        dispatch_auth: Optional[str] = None, fencing_token: Optional[int] = None,
     ) -> Dict[str, Any]:
         """Atomic outbound gate: Validates takeover token before channel transmission."""
         ctx = self._resolve_context(project_id)
         if existing_message_id is None:
             from app.domains.ai.rag.evidence_gate import EvidenceSufficiencyGate
             message = EvidenceSufficiencyGate.verify_post_generation(
-                message, getattr(self, "_last_retrieval_result", None), project_id=ctx.project_id
+                message, self._turn_get("retrieval_result", "_last_retrieval_result"), project_id=ctx.project_id
             )
             send_token = self._turn_get("send_token", "_active_send_token")
             authorized, reason = await self._authorize_outbound_send(ctx.project_id, customer_id, send_token if send_token is not None else self._active_send_token)
@@ -221,6 +308,19 @@ class CanonicalAIRuntime(AIOrchestrator):
         if existing_message_id is None and source_msg_id is not None:
             super_kwargs["source_message_id"] = source_msg_id
             super_kwargs["dispatch_intent_id"] = f"msg:{source_msg_id}"[:64]
+            super_kwargs["dispatch_id"] = dispatch_id or f"msg:{source_msg_id}"[:64]
+        elif existing_message_id is not None:
+            if dispatch_id is not None:
+                super_kwargs["dispatch_id"] = dispatch_id
+            if dispatch_auth is not None:
+                super_kwargs["dispatch_auth"] = dispatch_auth
+            if fencing_token is not None:
+                super_kwargs["fencing_token"] = fencing_token
+        if existing_message_id is None:
+            return await self._metered_send(
+                ctx.project_id, super()._send_message, customer_id=customer_id, message=message,
+                channel=channel, quick_replies=quick_replies, comment_id=comment_id, **super_kwargs,
+            )
         res = await super()._send_message(
             customer_id=customer_id, message=message, channel=channel, project_id=ctx.project_id,
             existing_message_id=existing_message_id, quick_replies=quick_replies, comment_id=comment_id,
@@ -238,7 +338,7 @@ class CanonicalAIRuntime(AIOrchestrator):
         if caption:
             from app.domains.ai.rag.evidence_gate import EvidenceSufficiencyGate
             caption = EvidenceSufficiencyGate.verify_post_generation(
-                caption, getattr(self, "_last_retrieval_result", None), project_id=ctx.project_id
+                caption, self._turn_get("retrieval_result", "_last_retrieval_result"), project_id=ctx.project_id
             )
         media_token = ConversationControlService.issue_ai_send_token(
             project_id=ctx.project_id, customer_id=customer_id, channel="whatsapp",
@@ -249,5 +349,7 @@ class CanonicalAIRuntime(AIOrchestrator):
             self._turn_set("media_aborted", "_media_dispatch_aborted", True)
             logger.warning("Outbound AI media aborted by takeover gate", project_id=str(ctx.project_id), customer_id=str(customer_id), reason=reason)
             return {"status": "aborted", "reason": reason, "message": "Human takeover active; AI media outbound blocked."}
-        res = await super()._send_whatsapp_media(customer_id=customer_id, media_url=media_url, media_type=media_type, project_id=ctx.project_id, caption=caption)
-        return self._classify_send_result(res)
+        return await self._metered_send(
+            ctx.project_id, super()._send_whatsapp_media, customer_id=customer_id,
+            media_url=media_url, media_type=media_type, caption=caption,
+        )

@@ -17,6 +17,8 @@ from app.api.v1.reports import (
 )
 from app.core.context import TenantContext
 from app.core.database import AsyncSessionLocal
+from app.core.tenant_session import TenantSession
+from tests.db_test_config import set_tenant_seed_context
 from app.core.uow import UnitOfWork
 from app.db.models import Project, User
 from app.domains.analytics.schemas import ReportGenerate, ReportResponse
@@ -40,12 +42,16 @@ async def create_isolated_tenant(db, with_data: bool = True, base_time: datetime
         owner_id=user.id,
         project_code=str(uuid4())[:8],
     )
-    db.add_all([user, proj])
+    await set_tenant_seed_context(db, user_id=user.id, project_id=proj.id)
+    db.add(user)
+    await db.flush()
+    db.add(proj)
     await db.flush()
 
     ctx = TenantContext(project_id=proj.id, user_id=user.id, role="owner")
     if not with_data:
         await db.commit()
+        await set_tenant_seed_context(db, user_id=user.id, project_id=proj.id)
         return ctx, {"proj_id": proj.id, "user_id": user.id, "now": now}
 
     cust_1 = CustomerProfile(
@@ -172,6 +178,7 @@ async def create_isolated_tenant(db, with_data: bool = True, base_time: datetime
     )
     db.add_all([int_fb, int_ig])
     await db.commit()
+    await set_tenant_seed_context(db, user_id=user.id, project_id=proj.id)
 
     return ctx, {
         "proj_id": proj.id,
@@ -203,7 +210,8 @@ async def test_all_five_report_types_numeric_correctness():
             )
         )
         with patch("app.services.report_generator.get_ai_provider", return_value=mock_ai):
-            gen = ReportGenerator(db, context=ctx)
+            tenant_db = TenantSession(db, ctx.project_id)
+            gen = ReportGenerator(tenant_db, context=ctx)
 
             # 1. Sales report: 3 orders ($100 + $50 + $25 = $175), avg = 58.33
             sales = await gen.generate_sales_report(start, end)
@@ -278,7 +286,8 @@ async def test_empty_dataset_reports_and_dashboard_no_division_by_zero():
         mock_ai = MagicMock()
         mock_ai.generate_response = AsyncMock()
         with patch("app.services.report_generator.get_ai_provider", return_value=mock_ai):
-            gen = ReportGenerator(db, context=ctx)
+            tenant_db = TenantSession(db, ctx.project_id)
+            gen = ReportGenerator(tenant_db, context=ctx)
 
             sales = await gen.generate_sales_report(start, end)
             assert sales["summary"]["total_revenue"] == 0
@@ -318,7 +327,7 @@ async def test_empty_dataset_reports_and_dashboard_no_division_by_zero():
             assert same_day_roi["productivity_gains"]["messages_per_day"] == 0
 
             # Dashboard summary on empty project
-            service = AnalyticsService(UnitOfWork(db), ctx)
+            service = AnalyticsService(UnitOfWork(tenant_db), ctx)
             dash = await service.get_dashboard_summary(context=ctx)
             for period_key in ("today", "yesterday", "this_week", "last_week", "this_month", "last_month"):
                 assert dash[period_key] == {"orders": 0, "revenue": 0.0, "messages": 0, "escalations": 0}
@@ -337,6 +346,7 @@ async def test_date_boundaries_inclusive_and_historical_short_range():
     """
     async with AsyncSessionLocal() as db:
         ctx, _ = await create_isolated_tenant(db, with_data=False)
+        await set_tenant_seed_context(db, user_id=ctx.user_id, project_id=ctx.project_id)
         hist_start = datetime(2025, 6, 10, 12, 0, 0)
         hist_end = datetime(2025, 6, 15, 12, 0, 0)  # 5-day historical window
 
@@ -384,7 +394,9 @@ async def test_date_boundaries_inclusive_and_historical_short_range():
         db.add_all([o_before, o_on_start, o_on_end, o_after])
         await db.commit()
 
-        service = AnalyticsService(UnitOfWork(db), ctx)
+        await set_tenant_seed_context(db, user_id=ctx.user_id, project_id=ctx.project_id)
+        tenant_db = TenantSession(db, ctx.project_id)
+        service = AnalyticsService(UnitOfWork(tenant_db), ctx)
         req = ReportGenerate(
             report_type="orders",
             start_date=hist_start,
@@ -407,7 +419,8 @@ async def test_inverted_date_range_start_after_end_rejected():
     async with AsyncSessionLocal() as db:
         ctx, meta = await create_isolated_tenant(db, with_data=False)
         now = meta["now"]
-        service = AnalyticsService(UnitOfWork(db), ctx)
+        tenant_db = TenantSession(db, ctx.project_id)
+        service = AnalyticsService(UnitOfWork(tenant_db), ctx)
         req = ReportGenerate(
             report_type="sales",
             start_date=now,
@@ -433,11 +446,13 @@ async def test_report_persistence_listing_filtering_and_pagination():
     async with AsyncSessionLocal() as db:
         ctx, meta = await create_isolated_tenant(db, with_data=True)
         now = meta["now"]
-        service = AnalyticsService(UnitOfWork(db), ctx)
+        tenant_db = TenantSession(db, ctx.project_id)
+        service = AnalyticsService(UnitOfWork(tenant_db), ctx)
 
         mock_ai = MagicMock()
         mock_ai.generate_response = AsyncMock(return_value=MagicMock(text="Plain text AI summary"))
         with patch("app.services.report_generator.get_ai_provider", return_value=mock_ai):
+            await set_tenant_seed_context(db, user_id=ctx.user_id, project_id=ctx.project_id)
             r_sales = await api_generate_report(
                 project_id=ctx.project_id,
                 report_data=ReportGenerate(
@@ -448,6 +463,7 @@ async def test_report_persistence_listing_filtering_and_pagination():
                 context=ctx,
                 service=service,
             )
+            await set_tenant_seed_context(db, user_id=ctx.user_id, project_id=ctx.project_id)
             r_perf = await api_generate_report(
                 project_id=ctx.project_id,
                 report_data=ReportGenerate(
@@ -522,7 +538,8 @@ async def test_external_provider_failures_and_partial_failure_isolation():
     async with AsyncSessionLocal() as db:
         ctx, meta = await create_isolated_tenant(db, with_data=True)
         now = meta["now"]
-        service = AnalyticsService(UnitOfWork(db), ctx)
+        tenant_db = TenantSession(db, ctx.project_id)
+        service = AnalyticsService(UnitOfWork(tenant_db), ctx)
 
         # Case 1: Facebook succeeds, Instagram raises RuntimeError
         with patch(
@@ -543,7 +560,7 @@ async def test_external_provider_failures_and_partial_failure_isolation():
         failing_ai = MagicMock()
         failing_ai.generate_response = AsyncMock(side_effect=RuntimeError("Gemini quota exceeded"))
         with patch("app.services.report_generator.get_ai_provider", return_value=failing_ai):
-            gen = ReportGenerator(db, context=ctx)
+            gen = ReportGenerator(tenant_db, context=ctx)
             sales = await gen.generate_sales_report(now - timedelta(days=7), now + timedelta(minutes=1))
             assert sales["summary"]["total_orders"] == 3
             assert sales["ai_insights"] == {"error": "AI insights unavailable"}
@@ -559,7 +576,8 @@ async def test_unknown_report_type_returns_400():
     async with AsyncSessionLocal() as db:
         ctx, meta = await create_isolated_tenant(db, with_data=False)
         now = meta["now"]
-        service = AnalyticsService(UnitOfWork(db), ctx)
+        tenant_db = TenantSession(db, ctx.project_id)
+        service = AnalyticsService(UnitOfWork(tenant_db), ctx)
         req = ReportGenerate(
             report_type="non_existent_type",
             start_date=now - timedelta(days=7),

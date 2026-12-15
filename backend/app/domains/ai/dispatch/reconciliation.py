@@ -138,7 +138,7 @@ class OrphanReconciliationService:
             version = int(extra.get("takeover_version", 1))
         except (ValueError, TypeError):
             version = 1
-        return version, bool(customer.ai_enabled)
+        return version, bool(getattr(customer, "ai_enabled", True))
 
     async def _check_provider_status(self, intent: AIDispatchIntent) -> ProviderVerificationStatus:
         if self.provider_checker:

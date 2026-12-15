@@ -17,6 +17,7 @@ from app.domains.projects.models import Project
 from app.domains.projects.repository import ProjectRepository
 from app.core.security import create_access_token
 from app.core.database import AsyncSessionLocal
+from tests.db_test_config import set_tenant_seed_context
 import pytest_asyncio
 
 
@@ -28,13 +29,14 @@ async def db_session():
 
 @pytest_asyncio.fixture
 async def deletion_users(db_session: AsyncSession):
-    owner = User(email=f"owner_{uuid4().hex[:6]}@example.com", name="Owner", password_hash="hash")
-    worker = User(email=f"worker_{uuid4().hex[:6]}@example.com", name="Worker", password_hash="hash")
-    intruder = User(email=f"intruder_{uuid4().hex[:6]}@example.com", name="Intruder", password_hash="hash")
-    db_session.add_all([owner, worker, intruder])
+    owner = User(id=uuid4(), email=f"owner_{uuid4().hex[:6]}@example.com", name="Owner", password_hash="hash")
+    worker = User(id=uuid4(), email=f"worker_{uuid4().hex[:6]}@example.com", name="Worker", password_hash="hash")
+    intruder = User(id=uuid4(), email=f"intruder_{uuid4().hex[:6]}@example.com", name="Intruder", password_hash="hash")
+    for u in (owner, worker, intruder):
+        await set_tenant_seed_context(db_session, user_id=u.id)
+        db_session.add(u)
+        await db_session.flush()
     await db_session.commit()
-    for u in [owner, worker, intruder]:
-        await db_session.refresh(u)
     return {"owner": owner, "worker": worker, "intruder": intruder}
 
 
@@ -134,12 +136,15 @@ async def test_deletion_cascades_and_cleans_children(deletion_tokens, db_session
 async def test_deletion_expunges_from_session_identity_map(deletion_users, db_session: AsyncSession):
     """Verifies ProjectRepository.delete removes the entity from session identity map."""
     project = Project(
+        id=uuid4(),
         project_code=f"EXP-{uuid4().hex[:6].upper()}",
         name="Expunge Test",
         owner_id=deletion_users["owner"].id
     )
+    await set_tenant_seed_context(db_session, user_id=deletion_users["owner"].id, project_id=project.id)
     db_session.add(project)
     await db_session.commit()
+    await set_tenant_seed_context(db_session, user_id=deletion_users["owner"].id, project_id=project.id)
     await db_session.refresh(project)
 
     repo = ProjectRepository(db_session)

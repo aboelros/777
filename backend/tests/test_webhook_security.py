@@ -7,26 +7,41 @@ from app.db.models import Project, CustomerProfile, Message, User
 from app.domains.integrations.models import Integration, IntegrationStatus, IntegrationProvider
 from sqlalchemy import select, delete
 from app.core.database import AsyncSessionLocal
+from tests.db_test_config import set_tenant_seed_context
 
 pytestmark = pytest.mark.asyncio
 
+_EMAIL_TO_USER_ID: dict[str, uuid.UUID] = {}
+
 async def setup_projects(db):
     user_email = f"test_{uuid.uuid4()}@example.com"
-    user = User(id=uuid.uuid4(), email=user_email, password_hash="pw", is_active=True)
+    user_id = uuid.uuid4()
+    proj_a_id = uuid.uuid4()
+    proj_b_id = uuid.uuid4()
+    _EMAIL_TO_USER_ID[user_email] = user_id
+
+    await set_tenant_seed_context(db, user_id=user_id, project_id=proj_a_id)
+    user = User(id=user_id, email=user_email, password_hash="pw", is_active=True)
     db.add(user)
-    await db.commit()
-    
-    project_a = Project(id=uuid.uuid4(), owner_id=user.id, name="Project A", project_code=str(uuid.uuid4())[:8])
+    await db.flush()
+    project_a = Project(id=proj_a_id, owner_id=user.id, name="Project A", project_code=str(uuid.uuid4())[:8])
     db.add(project_a)
-    project_b = Project(id=uuid.uuid4(), owner_id=user.id, name="Project B", project_code=str(uuid.uuid4())[:8])
+    await db.flush()
+
+    await set_tenant_seed_context(db, user_id=user_id, project_id=proj_b_id)
+    project_b = Project(id=proj_b_id, owner_id=user.id, name="Project B", project_code=str(uuid.uuid4())[:8])
     db.add(project_b)
     await db.commit()
     return project_a, project_b, user_email
 
 async def teardown_projects(db, email, project_ids=None):
+    user_id = _EMAIL_TO_USER_ID.pop(email, None)
     if project_ids:
-        await db.execute(delete(Integration).where(Integration.project_id.in_(project_ids)))
-        await db.execute(delete(Project).where(Project.id.in_(project_ids)))
+        for pid in project_ids:
+            await set_tenant_seed_context(db, user_id=user_id, project_id=pid)
+            await db.execute(delete(Integration).where(Integration.project_id == pid))
+            await db.execute(delete(Project).where(Project.id == pid))
+    await set_tenant_seed_context(db, user_id=user_id)
     await db.execute(delete(User).where(User.email == email))
     await db.commit()
 
@@ -34,6 +49,7 @@ async def test_a_arbitrary_fallback_blocked():
     async with AsyncSessionLocal() as db:
         project_a, project_b, email = await setup_projects(db)
         
+        await set_tenant_seed_context(db, project_id=project_a.id)
         integration_a = Integration(
             project_id=project_a.id,
             provider=IntegrationProvider.TELEGRAM,
@@ -41,7 +57,9 @@ async def test_a_arbitrary_fallback_blocked():
             config={"api_key": "test_token"}
         )
         db.add(integration_a)
+        await db.flush()
         
+        await set_tenant_seed_context(db, project_id=project_b.id)
         integration_b = Integration(
             project_id=project_b.id,
             provider=IntegrationProvider.TELEGRAM,
@@ -88,6 +106,7 @@ async def test_b_valid_deterministic_routing(mock_sig):
     async with AsyncSessionLocal() as db:
         project_a, project_b, email = await setup_projects(db)
         
+        await set_tenant_seed_context(db, project_id=project_b.id)
         integration_b = Integration(
             project_id=project_b.id,
             provider=IntegrationProvider.WHATSAPP,
@@ -126,19 +145,22 @@ async def test_c_ambiguous_routing_rejected(mock_sig):
     async with AsyncSessionLocal() as db:
         project_a, project_b, email = await setup_projects(db)
         
+        await set_tenant_seed_context(db, project_id=project_a.id)
         integration_a = Integration(
             project_id=project_a.id,
             provider=IntegrationProvider.WHATSAPP,
             status=IntegrationStatus.CONNECTED,
             extra_data={"provider": "wa_gateway", "session_id": "ambiguous_session"}
         )
+        db.add(integration_a)
+        await db.flush()
+        await set_tenant_seed_context(db, project_id=project_b.id)
         integration_b = Integration(
             project_id=project_b.id,
             provider=IntegrationProvider.WHATSAPP,
             status=IntegrationStatus.CONNECTED,
             extra_data={"provider": "wa_gateway", "session_id": "ambiguous_session"}
         )
-        db.add(integration_a)
         db.add(integration_b)
         await db.commit()
         

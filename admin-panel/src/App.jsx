@@ -11,6 +11,7 @@ const LoginPage = lazy(() => import('@/features/auth/pages/LoginPage'));
 const DashboardPage = lazy(() => import('@/features/dashboard/pages/DashboardPage'));
 const UsersPage = lazy(() => import('@/features/users/pages/UsersPage'));
 const ProjectsPage = lazy(() => import('@/features/projects/pages/ProjectsPage'));
+const IntegrationControlPage = lazy(() => import('@/features/integration-control/pages/IntegrationControlPage'));
 const BillingPage = lazy(() => import('@/features/billing/pages/BillingPage'));
 const AiFleetPage = lazy(() => import('@/features/ai-fleet/pages/AiFleetPage'));
 const WebhooksPage = lazy(() => import('@/features/webhooks/pages/WebhooksPage'));
@@ -36,6 +37,7 @@ export default function App() {
               <Route path="/" element={<DashboardPage />} />
               <Route path="/users" element={<UsersPage />} />
               <Route path="/projects" element={<ProjectsPage />} />
+              <Route path="/integrations" element={<IntegrationControlPage />} />
               <Route path="/billing" element={<BillingPage />} />
               <Route path="/ai-fleet" element={<AiFleetPage />} />
               <Route path="/webhooks" element={<WebhooksPage />} />

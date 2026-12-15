@@ -10,45 +10,17 @@ import UsageResourceTable from '@/features/analytics/components/UsageResourceTab
 import api from '@/services/api';
 
 export default function UsageDashboard() {
-  const { data: subscription, isLoading } = useQuery({
+  const { data: subscription, isLoading, error: subError } = useQuery({
     queryKey: ['my-subscription'],
     queryFn: async () => {
-      try {
-        const response = await api.subscriptions.getMySubscription();
-        return response?.subscription || response;
-      } catch {
-        return {
-          tier: 'professional',
-          status: 'active',
-          tier_info: { name: 'Professional' },
-          limits_status: {
-            ai_requests: { limit: 25000, remaining: 21880, current: 3120, allowed: true },
-            messages: { limit: 50000, remaining: 48760, current: 1240, allowed: true },
-            projects: { limit: 10, remaining: 7, current: 3, allowed: true },
-            integrations: { limit: 20, remaining: 15, current: 5, allowed: true }
-          },
-          usage: { ai_requests: 3120, messages: 1240, projects: 3, integrations: 5 }
-        };
-      }
-    }
+      const response = await api.subscriptions.getMySubscription();
+      return response?.subscription || response;
+    },
   });
 
-  const { data: percentagesData } = useQuery({
+  const { data: percentagesData, error: pctError } = useQuery({
     queryKey: ['usage-percentages'],
-    queryFn: async () => {
-      try {
-        return await api.subscriptions.getUsagePercentage();
-      } catch {
-        return {
-          percentages: {
-            ai_requests: 12,
-            messages: 3,
-            projects: 30,
-            integrations: 25
-          }
-        };
-      }
-    },
+    queryFn: () => api.subscriptions.getUsagePercentage(),
     enabled: !!subscription
   });
 
@@ -94,6 +66,19 @@ export default function UsageDashboard() {
         </p>
       </div>
 
+      {/* Error / Loading States */}
+      {(subError || pctError) && (
+        <div className="p-4 rounded-xl bg-red-500/10 border border-red-500/30 text-red-400 text-sm">
+          Unable to load live usage and quota metrics. Please refresh or try again later.
+        </div>
+      )}
+
+      {isLoading && !subscription ? (
+        <div className="flex justify-center py-12">
+          <div className="w-8 h-8 border-2 border-sky-500 border-t-transparent rounded-full animate-spin" />
+        </div>
+      ) : null}
+
       {/* Alert Banner */}
       <UsageAlertBanner alerts={alerts} overages={overages} />
 
@@ -107,9 +92,16 @@ export default function UsageDashboard() {
               </div>
               <div>
                 <p className="text-xs uppercase font-medium text-[var(--color-text-muted)] tracking-wider">Current Workspace Plan</p>
-                <p className="text-2xl font-bold text-[var(--color-text-primary)] capitalize">
-                  {subscription.tier_info?.name || subscription.tier}
-                </p>
+                <div className="flex items-center gap-2">
+                  <p className="text-2xl font-bold text-[var(--color-text-primary)] capitalize">
+                    {subscription.tier_info?.name || subscription.tier}
+                  </p>
+                  {subscription.billing_cycle === 'internal_owner_test' && (
+                    <span className="px-2 py-0.5 text-[10px] font-semibold uppercase rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/30">
+                      Internal Test
+                    </span>
+                  )}
+                </div>
               </div>
             </div>
             <Link

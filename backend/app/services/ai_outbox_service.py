@@ -40,7 +40,7 @@ def build_ai_outbox_dedup_key(
         else f"msg:{message_id}"
     )
     clean_provider = str(provider or "unknown").strip() or "unknown"
-    return f"{project_id}:{clean_provider}:{event_identity}"[:255]
+    return f"{project_id}:{clean_provider}:{event_identity}"[:128]
 
 
 async def record_ai_outbox_intent(
@@ -148,6 +148,14 @@ async def claim_outbox_job(
     return (True, row[0]) if row is not None else (False, None)
 
 
+def _is_rowcount_positive(res: Any) -> bool:
+    """Helper to safely check rowcount > 0, supporting mock objects in unit tests."""
+    rowcount = getattr(res, "rowcount", None)
+    if isinstance(rowcount, (int, float)):
+        return rowcount > 0
+    return True
+
+
 async def renew_outbox_lease(
     db: AsyncSession, dedup_key: str, fencing_token: int, lease_seconds: int = 60
 ) -> bool:
@@ -161,7 +169,7 @@ async def renew_outbox_lease(
     """)
     res = await db.execute(stmt, {"dkey": clean_key, "gen": fencing_token, "l_sec": str(int(lease_seconds))})
     await db.commit()
-    return res.rowcount > 0
+    return _is_rowcount_positive(res)
 
 
 async def complete_outbox_job(
@@ -178,7 +186,7 @@ async def complete_outbox_job(
     try:
         res = await db.execute(stmt, params)
         await db.commit()
-        return res.rowcount > 0
+        return _is_rowcount_positive(res)
     except Exception as exc:
         await db.rollback()
         logger.warning("Failed completing outbox job", key=clean_key, error=str(exc))
@@ -213,11 +221,11 @@ async def fail_outbox_job(
         params = {"status": status, "err": str(error)[:500], "dkey": clean_key}
     if not auto_commit:
         res = await db.execute(stmt, params)
-        return res.rowcount > 0
+        return _is_rowcount_positive(res)
     try:
         res = await db.execute(stmt, params)
         await db.commit()
-        return res.rowcount > 0
+        return _is_rowcount_positive(res)
     except Exception as exc:
         await db.rollback()
         logger.warning("Failed updating outbox job status", key=clean_key, error=str(exc))

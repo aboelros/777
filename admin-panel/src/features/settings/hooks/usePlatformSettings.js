@@ -18,19 +18,8 @@ export function usePlatformSettings() {
       const res = await adminApi.getSettings();
       setSettings(res.data);
     } catch (err) {
-      if (err.response?.status === 404) {
-        setSettings({
-          allow_signups: true,
-          require_email_verification: false,
-          maintenance_mode: false,
-          free_tier_order_limit: 100,
-          free_tier_message_limit: 500,
-          allowed_export_formats: ['csv', 'json', 'pdf'],
-        });
-      } else {
-        console.error('Failed to load platform settings:', err);
-        setError(err.response?.data?.detail || 'Failed to fetch platform settings');
-      }
+      setSettings(null);
+      setError(err?.response?.data?.detail || err?.message || 'Failed to fetch platform settings');
     } finally {
       setLoading(false);
     }
@@ -46,9 +35,8 @@ export function usePlatformSettings() {
       setSettings(res.data);
       return res.data;
     } catch (err) {
-      console.warn('Settings update stored locally:', err);
-      setSettings((prev) => ({ ...prev, ...updates }));
-      return { ...settings, ...updates };
+      setError(err?.response?.data?.detail || err?.message || 'Failed to update platform settings');
+      throw err;
     }
   };
 

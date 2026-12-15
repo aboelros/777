@@ -2,7 +2,7 @@
 AI Orchestrator - Connects Gemini AI with integrations and executes actions.
 """
 
-from typing import Dict, Any, Optional, List
+from typing import Dict, Any, Optional, List, TYPE_CHECKING
 import structlog
 import json
 from uuid import UUID
@@ -14,7 +14,7 @@ from app.core.config import settings
 from app.core.websockets import manager as ws_manager
 from app.services.integrations.shopify import ShopifyService
 from app.services.integrations.telegram import TelegramService
-from app.services.integrations.whatsapp import WhatsAppService
+from app.services.integrations.whatsapp_transport import whatsapp_client
 from app.services.integrations.instagram import InstagramClient
 from app.services.integrations.facebook import FacebookClient
 from app.core.database import AsyncSession
@@ -24,6 +24,9 @@ from app.domains.orders.models import Order
 from app.services.ai_confidence import AIConfidenceScorer, SourceAttributor, HallucinationGuard
 from sqlalchemy import select
 from app.core.prompts import MASTER_SALES_AGENT_PROMPT
+
+if TYPE_CHECKING:
+    from app.core.context import TenantContext
 
 logger = structlog.get_logger(__name__)
 
@@ -39,6 +42,11 @@ class AIOrchestrator:
         self.context = context
         self.gemini = GeminiClient()
         self.openrouter = OpenRouterClient()
+        try:
+            from app.services.subscription_service import SubscriptionService
+            self.gemini.set_subscription_service(SubscriptionService(db))
+        except Exception:
+            pass
         self.integration_clients = {}
         self.confidence_scorer = AIConfidenceScorer()
         self.source_attributor = SourceAttributor()
@@ -55,7 +63,8 @@ class AIOrchestrator:
             return self.context
         raise ValueError("TenantContext or project_id required for orchestrator operation")
     
-    def _build_client_config(self, integration: Integration) -> Dict[str, Any]:
+    @staticmethod
+    def _build_client_config(integration: Integration) -> Dict[str, Any]:
         """Normalize integration config and extra_data including decryption of access tokens."""
         client_config = dict(integration.config or {})
         ext = integration.extra_data or {}
@@ -89,13 +98,17 @@ class AIOrchestrator:
         all_integrations = await int_repo.get_project_integrations(context.project_id)
         integrations = [i for i in all_integrations if i.status == "connected"]
 
+        from app.services.integration_policy_service import is_integration_enabled
         for integration in integrations:
-            client = self._get_integration_client(integration)
-            if client:
-                self.integration_clients[integration.provider] = client
+            if await is_integration_enabled(self.db, context.project_id, integration.provider):
+                client = self._get_integration_client(integration)
+                if client:
+                    self.integration_clients[integration.provider] = client
 
             # If this is Facebook/Meta integration with linked Instagram, also register Instagram client!
-            if integration.provider in ["facebook", "meta"]:
+            if integration.provider in ["facebook", "meta"] and await is_integration_enabled(
+                self.db, context.project_id, "instagram"
+            ):
                 cfg = self._build_client_config(integration)
                 ig_id = cfg.get("instagram_business_account_id") or (integration.extra_data or {}).get("instagram_business_account_id")
                 if ig_id and "instagram" not in self.integration_clients:
@@ -122,23 +135,10 @@ class AIOrchestrator:
 
         try:
             if provider == "whatsapp":
-                wa_provider = cfg.get("whatsapp_provider") or extra.get("provider")
-                is_baileys = (
-                    wa_provider in ("baileys", "wa_gateway", "go_whatsapp")
-                    or bool(cfg.get("base_url") or extra.get("base_url"))
-                    or not bool(cfg.get("access_token"))
-                )
-                if is_baileys:
-                    from app.services.integrations.whatsapp_baileys import WhatsAppBaileysService
-                    from app.api.v1.whatsapp_session_helpers import resolve_session_id
-                    session_id = resolve_session_id(integration)
-                    base_url = cfg.get("base_url") or extra.get("base_url")
-                    api_key = cfg.get("api_key") or extra.get("api_key")
-                    return WhatsAppBaileysService(session_id=session_id, base_url=base_url, api_key=api_key)
-                else:
-                    business_id = cfg.get("phone_number_id") or cfg.get("business_account_id") or cfg.get("business_id") or ""
-                    access_token = cfg.get("access_token") or cfg.get("api_key") or ""
-                    return WhatsAppService(business_id=business_id, access_token=access_token)
+                from app.services.integrations.whatsapp_transport import transport_identity
+                wa_client = whatsapp_client(integration, cfg)
+                wa_client.dispatch_identity = transport_identity(integration)
+                return wa_client
 
             if provider == "telegram":
                 bot_token = cfg.get("bot_token") or cfg.get("api_key") or ""
@@ -203,7 +203,7 @@ class AIOrchestrator:
                     "message": "Customer profile not found or access denied."
                 }
             
-            if not profile.ai_enabled:
+            if not getattr(profile, "ai_enabled", True):
                 logger.info("AI automation disabled for this customer", customer_id=str(customer_id))
                 return {
                     "status": "ai_disabled",
@@ -260,7 +260,9 @@ class AIOrchestrator:
                 select(Project).where(Project.id == project_id)
             )
             project = project_result.scalar_one_or_none()
-            store_name = project.name if project else "our store"
+            if not project or not project.owner_id:
+                return {"status": "quota_denied", "reason": "missing_owner"}
+            store_name = project.name
             
             # Build conversation history text
             history_text = "\n".join([
@@ -405,47 +407,30 @@ CUSTOMER'S LATEST MESSAGE:
 Respond to the customer now IN {customer_language}. If you need to check stock or get more details, use the check_inventory tool. The products listed above are what we have available.
 """
             
-            # Generate AI response using Gemini with function calling
-            has_gemini = bool(getattr(self.gemini, "api_keys", None) or getattr(self.gemini, "api_key", None))
-            use_openrouter = (settings.AI_PROVIDER == "openrouter") or (self.openrouter.is_configured and not has_gemini)
-            ai_client = self.openrouter if use_openrouter else self.gemini
-            logger.info("Generating AI response (Sales Agent Persona)", provider="openrouter" if use_openrouter else "gemini")
-            
-            response_data = await ai_client.generate_response(
-                prompt=user_prompt,
-                context={
-                    "persona": "custom",
-                    "persona_detail": system_prompt_with_products
-                },
-                use_functions=(media_type != "comment"),
-                user_id=project.owner_id if project else None,
-                media_url=media_url,
-                media_type=media_type
+            from app.services.subscription_service import SubscriptionService
+            from app.services.beta_quota import QuotaDenied
+            source_id = self._turn_get("message_id", "_active_message_id") if hasattr(self, "_turn_get") else None
+            meter = SubscriptionService(self.db).meter(
+                project_id, "ai_requests", str(source_id or external_id or "")
             )
-            
-            # Fallback to secondary provider if primary failed
-            if (response_data.get("error") or not response_data.get("text")):
-                if ai_client is not self.openrouter and self.openrouter.is_configured:
-                    logger.warning("Gemini failed, falling back to OpenRouter", error=response_data.get("error"))
-                    ai_client = self.openrouter
-                    response_data = await self.openrouter.generate_response(
-                        prompt=user_prompt,
-                        context={"persona": "custom", "persona_detail": system_prompt_with_products},
-                        use_functions=False,
-                        media_url=media_url,
-                        media_type=media_type
-                    )
-                elif ai_client is self.openrouter and has_gemini:
-                    logger.warning("OpenRouter failed, falling back to Gemini", error=response_data.get("error"))
-                    ai_client = self.gemini
-                    response_data = await self.gemini.generate_response(
-                        prompt=user_prompt,
-                        context={"persona": "custom", "persona_detail": system_prompt_with_products},
-                        use_functions=False,
-                        media_url=media_url,
-                        media_type=media_type
-                    )
-            
+            if source_id and hasattr(self, "_turn_set"):
+                self._turn_set("billing_owner", "_billing_owner", project.owner_id)
+            has_gemini = bool(getattr(self.gemini, "api_keys", None) or getattr(self.gemini, "api_key", None))
+            use_router = settings.AI_PROVIDER == "openrouter" or (self.openrouter.is_configured and not has_gemini)
+            primary = self.openrouter if use_router else self.gemini
+            secondary = (self.gemini if has_gemini else None) if use_router else (
+                self.openrouter if self.openrouter.is_configured else None
+            )
+            try:
+                ai_client, response_data = await meter.generate(
+                    primary, secondary, project.owner_id, prompt=user_prompt,
+                    context={"persona": "custom", "persona_detail": system_prompt_with_products},
+                    use_functions=media_type != "comment", media_url=media_url, media_type=media_type,
+                )
+            except QuotaDenied as exc:
+                return {"status": "quota_denied", "reason": str(exc)}
+            if ai_client is None:
+                return response_data
             ai_text = response_data.get("text", "")
             function_calls = response_data.get("function_calls", [])
             
@@ -474,6 +459,8 @@ DO NOT repeat the previous text. Just give the answer.
 """
                     final_response = await ai_client.generate_response(
                         prompt=follow_up_prompt,
+                        user_id=project.owner_id,
+                        quota_meter=meter if meter.token else None,
                         context={"persona": "custom", "persona_detail": system_prompt_with_products},
                         use_functions=False
                     )
@@ -995,10 +982,37 @@ DO NOT repeat the previous text. Just give the answer.
         existing_message_id: Optional[UUID] = None,
         quick_replies: Optional[List[Dict[str, str]]] = None,
         comment_id: Optional[str] = None,
+        quota_receipt: Optional[str] = None,
         source_message_id: Optional[UUID] = None,
         dispatch_intent_id: Optional[str] = None,
+        dispatch_id: Optional[str] = None,
+        dispatch_auth: Optional[str] = None,
+        fencing_token: Optional[int] = None,
     ) -> Dict[str, Any]:
-        """Send message via appropriate integration."""
+        """Send message via appropriate integration under canonical dispatch authorization."""
+        from app.services.emergency_stop import is_emergency_stop_active
+        if await is_emergency_stop_active():
+            logger.warning("Orchestrator outbound dispatch halted by global emergency stop", channel=channel)
+            return {"status": "error", "message": "global_emergency_stop_active"}
+
+        context = self._resolve_context(project_id)
+        from app.services.integration_policy_service import is_integration_enabled
+        if not await is_integration_enabled(self.db, context.project_id, channel):
+            logger.warning(
+                "Orchestrator outbound dispatch halted by integration policy",
+                channel=channel,
+                project_id=str(context.project_id),
+            )
+            return {"status": "error", "message": f"integration_disabled:{channel}"}
+
+        if existing_message_id is not None and (not dispatch_id or fencing_token is None):
+            logger.error(
+                "Rejected direct _send_message on existing_message_id without canonical dispatch authorization",
+                existing_message_id=str(existing_message_id),
+                channel=channel,
+            )
+            return {"status": "error", "message": "canonical_dispatch_authorization_required"}
+
         client = self.integration_clients.get(channel)
         if not client:
             try:
@@ -1052,16 +1066,31 @@ DO NOT repeat the previous text. Just give the answer.
             if not platform_id:
                 return {"status": "error", "message": f"No {channel} ID for customer"}
             
+            if channel == "whatsapp" and existing_message_id is not None:
+                from app.services.integrations.whatsapp_transport import pin_transport
+                if not await pin_transport(self.db, context.project_id, existing_message_id, dispatch_id,
+                                           fencing_token, getattr(client, "dispatch_identity", None)):
+                    return {"status": "error", "message": "WhatsApp dispatch route uncertain"}
+
             # 3. Send message via client
             kwargs = {}
             if channel in ["instagram", "facebook"]:
                 kwargs["messaging_type"] = "RESPONSE"
                 if quick_replies:
                     kwargs["quick_replies"] = quick_replies
+            if channel == "whatsapp" and hasattr(client, "client") and (dispatch_id or dispatch_intent_id):
+                kwargs["dispatch_id"] = dispatch_id or dispatch_intent_id
+                if dispatch_auth is not None:
+                    kwargs["dispatch_auth"] = dispatch_auth
+                if fencing_token is not None:
+                    kwargs["fencing_token"] = fencing_token
                 
+            from app.services.integrations.meta_delivery import normalize as normalize_meta
             if comment_id and hasattr(client, "reply_to_comment"):
                 logger.info("Executing client.reply_to_comment", channel=channel, comment_id=comment_id, preview=message[:60])
                 result = await client.reply_to_comment(str(comment_id), message)
+                if channel in ("facebook", "instagram"):
+                    result = normalize_meta(result)
                 if result.get("status") != "error":
                     try:
                         from app.domains.social.models import SocialMediaComment
@@ -1078,10 +1107,14 @@ DO NOT repeat the previous text. Just give the answer.
             else:
                 logger.info("Executing client.send_message", channel=channel, platform_id=platform_id, preview=message[:60])
                 result = await client.send_message(platform_id, message, **kwargs)
+                if channel in ("facebook", "instagram"):
+                    result = normalize_meta(result)
             logger.info("Client send/reply result", channel=channel, result=result)
 
             if result.get("status") == "error":
                 logger.error("Outbound send failed", channel=channel, error=result.get("message"))
+                if result.get("delivery"):
+                    return result
                 return {"status": "error", "message": result.get("message")}
 
             # 4. Handle record updates/creation
@@ -1096,21 +1129,17 @@ DO NOT repeat the previous text. Just give the answer.
             saved_outbound_id: Optional[UUID] = existing_message_id
 
             if existing_message_id:
-                # Update existing record
-                stmt = select(Message).where(Message.id == existing_message_id)
-                res = await self.db.execute(stmt)
-                db_msg = res.scalar_one_or_none()
-                if db_msg:
-                    db_msg.status = "sent"
-                    db_msg.external_id = outbound_msg_id
-                    db_msg.sent_at = datetime.utcnow()
-                    db_msg.provider = provider
-                    db_msg.platform = channel
-                await self.db.commit()
+                # Canonical caller (MessageService / send_message_task) owns SQL-fenced status transition
+                logger.info(
+                    "Existing message dispatched; delegating SQL-fenced completion to canonical caller",
+                    message_id=str(existing_message_id),
+                    fencing_token=fencing_token,
+                )
             else:
                 trace_meta = {
                     k: v
                     for k, v in {
+                        "quota_receipt": quota_receipt,
                         "dispatch_intent_id": dispatch_intent_id,
                         "source_message_id": str(source_message_id) if source_message_id else None,
                         "provider_message_id": outbound_msg_id,
@@ -1166,6 +1195,9 @@ DO NOT repeat the previous text. Just give the answer.
             }
             
         except Exception as e:
+            if channel in ("facebook", "instagram"):
+                from app.services.integrations.meta_delivery import unknown
+                return unknown()
             logger.error("Failed to send message", 
                         customer_id=str(customer_id),
                         channel=channel,
@@ -1392,11 +1424,11 @@ DO NOT repeat the previous text. Just give the answer.
             
         return {
             "id": str(customer.id),
-            "name": customer.first_name + " " + (customer.last_name or "") if customer.first_name else "Guest",
+            "name": customer.name or "Guest",
             "email": customer.email,
             "phone": customer.phone,
             "avatar_url": customer.avatar_url,
-            "platform": customer.platform
+            "platform": (customer.platform_accounts or {}).get("primary_platform") if isinstance(customer.platform_accounts, dict) else None,
         }
     
     async def _get_conversation_history(
@@ -1821,7 +1853,7 @@ Respond in JSON format."""
             customer = await CustomerProfileRepository(self.db).get_profile_by_context(context, customer_id)
             if not customer or str(customer.project_id) != str(context.project_id):
                 return {"status": "error", "message": "Customer not found or cross-tenant access denied"}
-            if not customer.ai_enabled:
+            if not getattr(customer, "ai_enabled", True):
                 return {"status": "ai_disabled", "message": "Human takeover active"}
 
             current_version = int((customer.extra_data or {}).get("takeover_version", 1))
@@ -1845,6 +1877,10 @@ Respond in JSON format."""
                 return {"status": "error", "message": "Cross-tenant integration rejected"}
 
             provider_msg_id: Optional[str] = None
+            from app.services.emergency_stop import is_emergency_stop_active
+            if await is_emergency_stop_active():
+                logger.warning("System control outbound dispatch halted by global emergency stop", channel=channel)
+                return {"status": "error", "message": "global_emergency_stop_active"}
             client = self.integration_clients.get(channel)
             if client:
                 platform_id = (customer.platform_accounts or {}).get(channel) or customer.customer_id
@@ -2090,16 +2126,30 @@ Respond in JSON format."""
         media_url: str,
         media_type: str,
         project_id: UUID,
-        caption: str = ""
+        caption: str = "",
+        quota_receipt: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Send media via WA-Gateway."""
         try:
+            from app.services.emergency_stop import is_emergency_stop_active
+            if await is_emergency_stop_active():
+                logger.warning("Orchestrator WhatsApp media halted by global emergency stop")
+                return {"status": "error", "message": "global_emergency_stop_active"}
+
+            context = self._resolve_context(project_id)
+            from app.services.integration_policy_service import is_integration_enabled
+            if not await is_integration_enabled(self.db, context.project_id, "whatsapp"):
+                logger.warning(
+                    "Orchestrator WhatsApp media halted by integration policy",
+                    project_id=str(context.project_id),
+                )
+                return {"status": "error", "message": "integration_disabled:whatsapp"}
+
             # Get customer phone number
             from app.domains.customers.repository import CustomerProfileRepository
             from app.domains.integrations.repository import IntegrationRepository
             from app.domains.messages.models import Message, MessageDirection
             
-            context = self._resolve_context(project_id)
             profile_repo = CustomerProfileRepository(self.db)
             customer = await profile_repo.get_profile_by_context(context, customer_id)
             
@@ -2149,6 +2199,10 @@ Respond in JSON format."""
                 media_url=media_url
             )
 
+            from app.services.emergency_stop import is_emergency_stop_active
+            if await is_emergency_stop_active():
+                logger.warning("WhatsApp media outbound dispatch halted by global emergency stop")
+                return {"status": "error", "message": "global_emergency_stop_active"}
             result = await gateway.send_media(
                 session_id=session_id,
                 to=target_to,
@@ -2175,7 +2229,8 @@ Respond in JSON format."""
                 status="sent",
                 external_id=outbound_msg_id,
                 sent_at=datetime.utcnow(),
-                extra_data={"session_id": session_id, "gateway_response": result, "media_url": media_url}
+                extra_data={"session_id": session_id, "gateway_response": result, "media_url": media_url,
+                            "quota_receipt": quota_receipt}
             )
 
             self.db.add(outbound_msg)

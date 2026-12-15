@@ -17,30 +17,14 @@ export default function Subscription() {
 
   const { data: plansData, isLoading: plansLoading, error: plansError } = useQuery({
     queryKey: ['subscription-plans'],
-    queryFn: async () => {
-      try {
-        return await api.subscriptions.getPlans();
-      } catch (err) {
-        return [
-          { tier: 'free', name: 'Free Starter', monthly_price: 0, annual_price: 0, description: 'Essential tools for small projects', features: ['1 Project', '1,000 Messages', '100 AI Operations'], limits: { projects: 1, messages: 1000, orders: 50, ai_requests: 100, storage_gb: 1 } },
-          { tier: 'starter', name: 'Growth', monthly_price: 29, annual_price: 290, description: 'Growing businesses needing automation', features: ['5 Projects', '10,000 Messages', '5,000 AI Operations'], limits: { projects: 5, messages: 10000, orders: 500, ai_requests: 5000, storage_gb: 5, ai_automation: true } },
-          { tier: 'professional', name: 'Professional', monthly_price: 79, annual_price: 790, description: 'Advanced AI sales & unlimited sync', features: ['Unlimited Projects', '50,000 Messages', '25,000 AI Operations'], limits: { projects: 999999, messages: 50000, orders: 5000, ai_requests: 25000, storage_gb: 20, ai_automation: true, social_media_management: true, api_access: true } }
-        ];
-      }
-    }
+    queryFn: () => api.subscriptions.getPlans(),
   });
 
   const plans = Array.isArray(plansData) ? plansData : (plansData?.plans || []);
 
-  const { data: mySubscription, isLoading } = useQuery({
+  const { data: mySubscription, isLoading, error: subError } = useQuery({
     queryKey: ['my-subscription'],
-    queryFn: async () => {
-      try {
-        return await api.subscriptions.getMySubscription();
-      } catch {
-        return { tier: 'professional', tier_info: { name: 'Professional' }, usage: { messages: 1240, orders: 84, ai_requests: 3120 } };
-      }
-    }
+    queryFn: () => api.subscriptions.getMySubscription(),
   });
 
   const upgradeMutation = useMutation({
@@ -89,8 +73,22 @@ export default function Subscription() {
         </p>
       </div>
 
-      {/* Current Subscription Banner */}
-      <CurrentSubscriptionBanner subscription={mySubscription} getTierColor={getTierColor} t={t} />
+      {/* Error / Loading States */}
+      {(plansError || subError) && (
+        <div className="p-4 rounded-xl bg-red-500/10 border border-red-500/30 text-red-400 flex items-center gap-3 text-sm">
+          <AlertCircle className="w-5 h-5 shrink-0" />
+          <span>Unable to load live subscription or plan data. Please refresh or try again later.</span>
+        </div>
+      )}
+
+      {(isLoading || plansLoading) && !mySubscription && plans.length === 0 ? (
+        <div className="flex justify-center py-12">
+          <div className="w-8 h-8 border-2 border-sky-500 border-t-transparent rounded-full animate-spin" />
+        </div>
+      ) : (
+        <>
+          {/* Current Subscription Banner */}
+          <CurrentSubscriptionBanner subscription={mySubscription} getTierColor={getTierColor} t={t} />
 
       {/* Billing Switcher */}
       <div className="flex justify-center">
@@ -134,6 +132,8 @@ export default function Subscription() {
 
       {/* Feature Comparison Table */}
       <FeatureComparisonTable plans={plans} t={t} />
+        </>
+      )}
     </div>
   );
 }

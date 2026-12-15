@@ -75,7 +75,7 @@ export default function ProjectTable({ projects = [], loading = false, onInspect
                   <Button
                     variant="ghost"
                     size="sm"
-                    onClick={() => onToggleStatus?.(p)}
+                    onClick={() => onToggleStatus?.(p.id, !p.is_active)}
                     title={p.is_active ? 'Disable' : 'Enable'}
                     style={{ color: p.is_active ? 'var(--danger)' : 'var(--success)' }}
                   >

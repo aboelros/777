@@ -71,6 +71,11 @@ class WebhookGateway:
         elif not adapter.verify_signature(request, body):
             raise HTTPException(status_code=401 if platform == "discord" else 403, detail="Invalid signature")
 
+        # Meta is a shared transport. Resolve its merchant channel per event below.
+        if platform != "meta":
+            from app.services.integration_policy_service import require_release_channel
+            require_release_channel(platform)
+
         fencing_token = None
         if platform == "discord":
             if payload.get("type") == 1:
@@ -111,6 +116,14 @@ class WebhookGateway:
                 continue
             event.project_id = project_id
             last_project_id = project_id
+            from app.services.integration_policy_service import is_integration_enabled
+            eff_provider = getattr(event, "platform", None) or platform
+            if eff_provider == "meta":
+                obj_type = str(payload.get("object") or "").lower()
+                eff_provider = "whatsapp" if obj_type == "whatsapp_business_account" else ("facebook" if obj_type == "page" else "instagram")
+            if not await is_integration_enabled(self.db, project_id, eff_provider):
+                logger.warning("Inbound webhook rejected: integration disabled", platform=eff_provider, project_id=str(project_id))
+                raise HTTPException(status_code=403, detail=f"Integration '{eff_provider}' is disabled for this account")
             try:
                 await self._dispatch(event)
             except Exception:

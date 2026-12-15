@@ -14,6 +14,7 @@ from app.api.dependencies.tenant import get_tenant_context
 from app.domains.messages.repository import MessageRepository
 
 from app.core.database import AsyncSessionLocal
+from tests.db_test_config import set_tenant_seed_context
 
 @pytest.mark.asyncio
 async def test_tenant_context_resolution_success():
@@ -21,21 +22,26 @@ async def test_tenant_context_resolution_success():
     project_id = uuid4()
 
     async with AsyncSessionLocal() as db:
+        await set_tenant_seed_context(db, user_id=user_id, project_id=project_id)
         # Create User A
         user = User(id=user_id, email=f"test_{user_id}@example.com", password_hash="hash", role="admin")
         db.add(user)
+        await db.flush()
 
         # Create Project A
         project = Project(id=project_id, owner_id=user_id, project_code=f"PRJ_{project_id}", name="Test Project", timezone="UTC")
         db.add(project)
+        await db.flush()
 
         # Create User B
         user_b_id = uuid4()
+        project_b_id = uuid4()
+        await set_tenant_seed_context(db, user_id=user_b_id, project_id=project_b_id)
         user_b = User(id=user_b_id, email=f"test_{user_b_id}@example.com", password_hash="hash", role="admin")
         db.add(user_b)
+        await db.flush()
 
         # Create Project B
-        project_b_id = uuid4()
         project_b = Project(id=project_b_id, owner_id=user_b_id, project_code=f"PRJ_{project_b_id}", name="Project B", timezone="UTC")
         db.add(project_b)
 
@@ -80,14 +86,22 @@ async def test_api_conversations_endpoint():
 
     async with AsyncSessionLocal() as db:
         # Create User A
+        await set_tenant_seed_context(db, user_id=user_a_id, project_id=project_a_id)
         user_a = User(id=user_a_id, email=f"test_{user_a_id}@example.com", password_hash="hash", role="admin")
         project_a = Project(id=project_a_id, owner_id=user_a_id, project_code=f"PRJ_{project_a_id}", name="Project A", timezone="UTC")
-        db.add_all([user_a, project_a])
+        db.add(user_a)
+        await db.flush()
+        db.add(project_a)
+        await db.flush()
 
         # Create User B
+        await set_tenant_seed_context(db, user_id=user_b_id, project_id=project_b_id)
         user_b = User(id=user_b_id, email=f"test_{user_b_id}@example.com", password_hash="hash", role="admin")
         project_b = Project(id=project_b_id, owner_id=user_b_id, project_code=f"PRJ_{project_b_id}", name="Project B", timezone="UTC")
-        db.add_all([user_b, project_b])
+        db.add(user_b)
+        await db.flush()
+        db.add(project_b)
+        await db.flush()
 
         # Create a message in Project B
         from app.db.models import CustomerProfile
@@ -98,7 +112,9 @@ async def test_api_conversations_endpoint():
             id=uuid4(), project_id=project_b_id, customer_id=customer_b_id, direction=MessageDirection.INBOUND,
             platform="whatsapp", provider="whatsapp", content="Secret message"
         )
-        db.add_all([customer_b, msg_b])
+        db.add(customer_b)
+        await db.flush()
+        db.add(msg_b)
         await db.commit()
 
     from httpx import AsyncClient
@@ -165,25 +181,31 @@ async def test_api_customer_profile_endpoint():
     project_b_id = uuid4()
 
     async with AsyncSessionLocal() as db:
+        from app.db.models import CustomerProfile
         # User A & Project A
+        await set_tenant_seed_context(db, user_id=user_a_id, project_id=project_a_id)
         user_a = User(id=user_a_id, email=f"test_{user_a_id}@example.com", password_hash="hash", role="admin")
         project_a = Project(id=project_a_id, owner_id=user_a_id, project_code=f"PRJ_{project_a_id}", name="Project A", timezone="UTC")
-
-        # User B & Project B
-        user_b = User(id=user_b_id, email=f"test_{user_b_id}@example.com", password_hash="hash", role="admin")
-        project_b = Project(id=project_b_id, owner_id=user_b_id, project_code=f"PRJ_{project_b_id}", name="Project B", timezone="UTC")
-
-        from app.db.models import CustomerProfile
-
-        # Profile for A
         profile_a_id = uuid4()
         profile_a = CustomerProfile(id=profile_a_id, project_id=project_a_id, customer_id="A", name="A")
+        db.add(user_a)
+        await db.flush()
+        db.add(project_a)
+        await db.flush()
+        db.add(profile_a)
+        await db.flush()
 
-        # Profile for B
+        # User B & Project B
+        await set_tenant_seed_context(db, user_id=user_b_id, project_id=project_b_id)
+        user_b = User(id=user_b_id, email=f"test_{user_b_id}@example.com", password_hash="hash", role="admin")
+        project_b = Project(id=project_b_id, owner_id=user_b_id, project_code=f"PRJ_{project_b_id}", name="Project B", timezone="UTC")
         profile_b_id = uuid4()
         profile_b = CustomerProfile(id=profile_b_id, project_id=project_b_id, customer_id="B", name="B")
-
-        db.add_all([user_a, project_a, user_b, project_b, profile_a, profile_b])
+        db.add(user_b)
+        await db.flush()
+        db.add(project_b)
+        await db.flush()
+        db.add(profile_b)
         await db.commit()
 
     token_a = create_access_token({"sub": str(user_a_id)})
@@ -220,15 +242,25 @@ async def test_tenant_a_project_to_tenant_b_resource_denied():
     async with AsyncSessionLocal() as db:
         # Setup Tenant A
         user_a_id = uuid4()
-        user_a = User(id=user_a_id, email=f"test_{user_a_id}@example.com", password_hash="hash", role="admin")
         project_a_id = uuid4()
+        await set_tenant_seed_context(db, user_id=user_a_id, project_id=project_a_id)
+        user_a = User(id=user_a_id, email=f"test_{user_a_id}@example.com", password_hash="hash", role="admin")
         project_a = Project(id=project_a_id, owner_id=user_a_id, project_code=f"PRJ_{project_a_id}", name="Project A", timezone="UTC")
+        db.add(user_a)
+        await db.flush()
+        db.add(project_a)
+        await db.flush()
 
         # Setup Tenant B
         user_b_id = uuid4()
-        user_b = User(id=user_b_id, email=f"test_{user_b_id}@example.com", password_hash="hash", role="admin")
         project_b_id = uuid4()
+        await set_tenant_seed_context(db, user_id=user_b_id, project_id=project_b_id)
+        user_b = User(id=user_b_id, email=f"test_{user_b_id}@example.com", password_hash="hash", role="admin")
         project_b = Project(id=project_b_id, owner_id=user_b_id, project_code=f"PRJ_{project_b_id}", name="Project B", timezone="UTC")
+        db.add(user_b)
+        await db.flush()
+        db.add(project_b)
+        await db.flush()
 
         # Create Message belonging to Project B
         message_b_id = uuid4()
@@ -241,7 +273,7 @@ async def test_tenant_a_project_to_tenant_b_resource_denied():
             content="Hello from B"
         )
 
-        db.add_all([user_a, project_a, user_b, project_b, message_b])
+        db.add(message_b)
         await db.commit()
 
         # User A successfully gets their own context
@@ -272,16 +304,20 @@ async def test_api_inbox_endpoint():
 
     async with AsyncSessionLocal() as db:
         # A
+        await set_tenant_seed_context(db, user_id=user_a_id, project_id=project_a_id)
         user_a = User(id=user_a_id, email=f"test_{user_a_id}@example.com", password_hash="hash", role="admin")
         db.add(user_a)
+        await db.flush()
         project_a = Project(id=project_a_id, owner_id=user_a_id, project_code=f"PRJ_{project_a_id}", name="A")
         db.add(project_a)
+        await db.flush()
         member_a = ProjectMember(project_id=project_a_id, user_id=user_a_id, role="owner")
         db.add(member_a)
 
         customer_a_id = uuid4()
         customer_a = CustomerProfile(id=customer_a_id, project_id=project_a_id, name="A", customer_id="cust_a")
         db.add(customer_a)
+        await db.flush()
 
         msg_a_id = uuid4()
         msg_a = Message(
@@ -296,18 +332,23 @@ async def test_api_inbox_endpoint():
             sender={"phone": "123"}
         )
         db.add(msg_a)
+        await db.flush()
 
         # B
+        await set_tenant_seed_context(db, user_id=user_b_id, project_id=project_b_id)
         user_b = User(id=user_b_id, email=f"test_{user_b_id}@example.com", password_hash="hash", role="admin")
         db.add(user_b)
+        await db.flush()
         project_b = Project(id=project_b_id, owner_id=user_b_id, project_code=f"PRJ_{project_b_id}", name="B")
         db.add(project_b)
+        await db.flush()
         member_b = ProjectMember(project_id=project_b_id, user_id=user_b_id, role="owner")
         db.add(member_b)
 
         customer_b_id = uuid4()
         customer_b = CustomerProfile(id=customer_b_id, project_id=project_b_id, name="B", customer_id="cust_b")
         db.add(customer_b)
+        await db.flush()
 
         msg_b_id = uuid4()
         msg_b = Message(
@@ -352,6 +393,7 @@ from app.main import app
 from app.core.security import create_access_token
 from app.db.models import Project, User, Message, MessageDirection, CustomerProfile, Order, OrderStatus
 from app.core.database import AsyncSessionLocal
+from tests.db_test_config import set_tenant_seed_context
 
 @pytest.mark.asyncio
 async def test_api_mark_conversation_read_endpoint():
@@ -360,18 +402,31 @@ async def test_api_mark_conversation_read_endpoint():
     customer_b_id = uuid4()
 
     async with AsyncSessionLocal() as db:
+        await set_tenant_seed_context(db, user_id=user_a_id, project_id=project_a_id)
         user_a = User(id=user_a_id, email=f"test_{user_a_id}@example.com", password_hash="hash", role="admin")
         project_a = Project(id=project_a_id, owner_id=user_a_id, project_code=f"PRJ_{project_a_id}", name="Project A", timezone="UTC")
+        db.add(user_a)
+        await db.flush()
+        db.add(project_a)
+        await db.flush()
+
+        await set_tenant_seed_context(db, user_id=user_b_id, project_id=project_b_id)
         user_b = User(id=user_b_id, email=f"test_{user_b_id}@example.com", password_hash="hash", role="admin")
         project_b = Project(id=project_b_id, owner_id=user_b_id, project_code=f"PRJ_{project_b_id}", name="Project B", timezone="UTC")
         customer_b = CustomerProfile(id=customer_b_id, project_id=project_b_id, customer_id="CUST_B", name="Customer B")
+        db.add(user_b)
+        await db.flush()
+        db.add(project_b)
+        await db.flush()
+        db.add(customer_b)
+        await db.flush()
 
         msg_b = Message(
             id=uuid4(), project_id=project_b_id, customer_id=customer_b_id, direction=MessageDirection.INBOUND,
             platform="whatsapp", provider="whatsapp", content="Secret message", is_read=False
         )
 
-        db.add_all([user_a, project_a, user_b, project_b, customer_b, msg_b])
+        db.add(msg_b)
         await db.commit()
 
     token_a = create_access_token({'sub': str(user_a_id)})
@@ -390,13 +445,23 @@ async def test_api_toggle_customer_ai_endpoint():
     customer_b_id = uuid4()
 
     async with AsyncSessionLocal() as db:
+        await set_tenant_seed_context(db, user_id=user_a_id, project_id=project_a_id)
         user_a = User(id=user_a_id, email=f"test_{user_a_id}@example.com", password_hash="hash", role="admin")
         project_a = Project(id=project_a_id, owner_id=user_a_id, project_code=f"PRJ_{project_a_id}", name="Project A", timezone="UTC")
+        db.add(user_a)
+        await db.flush()
+        db.add(project_a)
+        await db.flush()
+
+        await set_tenant_seed_context(db, user_id=user_b_id, project_id=project_b_id)
         user_b = User(id=user_b_id, email=f"test_{user_b_id}@example.com", password_hash="hash", role="admin")
         project_b = Project(id=project_b_id, owner_id=user_b_id, project_code=f"PRJ_{project_b_id}", name="Project B", timezone="UTC")
-
         customer_b = CustomerProfile(id=customer_b_id, project_id=project_b_id, customer_id="CUST_B")
-        db.add_all([user_a, project_a, user_b, project_b, customer_b])
+        db.add(user_b)
+        await db.flush()
+        db.add(project_b)
+        await db.flush()
+        db.add(customer_b)
         await db.commit()
 
     token_a = create_access_token({'sub': str(user_a_id)})
@@ -414,13 +479,26 @@ async def test_api_send_message_endpoint():
     order_b_id = uuid4()
 
     async with AsyncSessionLocal() as db:
+        await set_tenant_seed_context(db, user_id=user_a_id, project_id=project_a_id)
         user_a = User(id=user_a_id, email=f"test_{user_a_id}@example.com", password_hash="hash", role="admin")
         project_a = Project(id=project_a_id, owner_id=user_a_id, project_code=f"PRJ_{project_a_id}", name="Project A", timezone="UTC")
+        db.add(user_a)
+        await db.flush()
+        db.add(project_a)
+        await db.flush()
+
+        await set_tenant_seed_context(db, user_id=user_b_id, project_id=project_b_id)
         user_b = User(id=user_b_id, email=f"test_{user_b_id}@example.com", password_hash="hash", role="admin")
         project_b = Project(id=project_b_id, owner_id=user_b_id, project_code=f"PRJ_{project_b_id}", name="Project B", timezone="UTC")
         customer_b = CustomerProfile(id=customer_b_id, project_id=project_b_id, customer_id="CUST_B")
         order_b = Order(id=order_b_id, project_id=project_b_id, customer_id=customer_b_id, external_id="ext", provider="shopify")
-        db.add_all([user_a, project_a, user_b, project_b, customer_b, order_b])
+        db.add(user_b)
+        await db.flush()
+        db.add(project_b)
+        await db.flush()
+        db.add(customer_b)
+        await db.flush()
+        db.add(order_b)
         await db.commit()
 
     token_a = create_access_token({'sub': str(user_a_id)})
@@ -438,12 +516,23 @@ async def test_api_delete_conversation_endpoint():
     customer_b_id = uuid4()
 
     async with AsyncSessionLocal() as db:
+        await set_tenant_seed_context(db, user_id=user_a_id, project_id=project_a_id)
         user_a = User(id=user_a_id, email=f"test_{user_a_id}@example.com", password_hash="hash", role="admin")
         project_a = Project(id=project_a_id, owner_id=user_a_id, project_code=f"PRJ_{project_a_id}", name="Project A", timezone="UTC")
+        db.add(user_a)
+        await db.flush()
+        db.add(project_a)
+        await db.flush()
+
+        await set_tenant_seed_context(db, user_id=user_b_id, project_id=project_b_id)
         user_b = User(id=user_b_id, email=f"test_{user_b_id}@example.com", password_hash="hash", role="admin")
         project_b = Project(id=project_b_id, owner_id=user_b_id, project_code=f"PRJ_{project_b_id}", name="Project B", timezone="UTC")
         customer_b = CustomerProfile(id=customer_b_id, project_id=project_b_id, customer_id="CUST_B")
-        db.add_all([user_a, project_a, user_b, project_b, customer_b])
+        db.add(user_b)
+        await db.flush()
+        db.add(project_b)
+        await db.flush()
+        db.add(customer_b)
         await db.commit()
 
     token_a = create_access_token({'sub': str(user_a_id)})
@@ -465,17 +554,32 @@ async def test_api_orders_security():
     customer_b_id = uuid4()
 
     async with AsyncSessionLocal() as db:
+        await set_tenant_seed_context(db, user_id=user_a_id, project_id=project_a_id)
         user_a = User(id=user_a_id, email=f"test_{user_a_id}@example.com", password_hash="hash", role="admin")
         project_a = Project(id=project_a_id, owner_id=user_a_id, project_code=f"PRJ_{project_a_id}", name="Project A", timezone="UTC")
         customer_a = CustomerProfile(id=customer_a_id, project_id=project_a_id, customer_id="CUST_A")
         order_a = Order(id=order_a_id, project_id=project_a_id, customer_id=customer_a_id, external_id="ext_A", provider="shopify", status="pending", total=100, order_date=datetime.now(timezone.utc))
+        db.add(user_a)
+        await db.flush()
+        db.add(project_a)
+        await db.flush()
+        db.add(customer_a)
+        await db.flush()
+        db.add(order_a)
+        await db.flush()
 
+        await set_tenant_seed_context(db, user_id=user_b_id, project_id=project_b_id)
         user_b = User(id=user_b_id, email=f"test_{user_b_id}@example.com", password_hash="hash", role="admin")
         project_b = Project(id=project_b_id, owner_id=user_b_id, project_code=f"PRJ_{project_b_id}", name="Project B", timezone="UTC")
         customer_b = CustomerProfile(id=customer_b_id, project_id=project_b_id, customer_id="CUST_B")
         order_b = Order(id=order_b_id, project_id=project_b_id, customer_id=customer_b_id, external_id="ext_B", provider="shopify", status="pending", total=100)
-
-        db.add_all([user_a, project_a, customer_a, order_a, user_b, project_b, customer_b, order_b])
+        db.add(user_b)
+        await db.flush()
+        db.add(project_b)
+        await db.flush()
+        db.add(customer_b)
+        await db.flush()
+        db.add(order_b)
         await db.commit()
 
     token_a = create_access_token({'sub': str(user_a_id)})
@@ -533,10 +637,13 @@ async def test_get_message_same_tenant():
     project_id = uuid4()
     message_id = uuid4()
     async with AsyncSessionLocal() as db:
+        await set_tenant_seed_context(db, user_id=user_id, project_id=project_id)
         user = User(id=user_id, email=f"test_{user_id}@example.com", password_hash="hash", role="admin")
         db.add(user)
+        await db.flush()
         project = Project(id=project_id, owner_id=user_id, project_code=f"PRJ_{project_id}", name="Test Project", timezone="UTC")
         db.add(project)
+        await db.flush()
         msg = Message(id=message_id, project_id=project_id, direction=MessageDirection.INBOUND, platform="test", provider="test", status="queued", content="hello")
         db.add(msg)
         await db.commit()
@@ -557,12 +664,17 @@ async def test_get_message_cross_tenant():
     project_b_id = uuid4()
     message_id = uuid4()
     async with AsyncSessionLocal() as db:
+        await set_tenant_seed_context(db, user_id=user_id, project_id=project_id)
         user = User(id=user_id, email=f"test_{user_id}@example.com", password_hash="hash", role="admin")
         db.add(user)
+        await db.flush()
         project = Project(id=project_id, owner_id=user_id, project_code=f"PRJ_{project_id}", name="Test Project", timezone="UTC")
         db.add(project)
+        await db.flush()
+        await set_tenant_seed_context(db, user_id=user_id, project_id=project_b_id)
         project_b = Project(id=project_b_id, owner_id=user_id, project_code=f"PRJ_{project_b_id}", name="Project B", timezone="UTC")
         db.add(project_b)
+        await db.flush()
         msg = Message(id=message_id, project_id=project_b_id, direction=MessageDirection.INBOUND, platform="test", provider="test", status="queued", content="hello")
         db.add(msg)
         await db.commit()
@@ -585,12 +697,17 @@ async def test_get_message_forged_project_id():
     project_b_id = uuid4()
     message_id = uuid4()
     async with AsyncSessionLocal() as db:
+        await set_tenant_seed_context(db, user_id=user_id, project_id=project_id)
         user = User(id=user_id, email=f"test_{user_id}@example.com", password_hash="hash", role="admin")
         db.add(user)
+        await db.flush()
         project = Project(id=project_id, owner_id=user_id, project_code=f"PRJ_{project_id}", name="Test Project", timezone="UTC")
         db.add(project)
+        await db.flush()
+        await set_tenant_seed_context(db, user_id=user_id, project_id=project_b_id)
         project_b = Project(id=project_b_id, owner_id=user_id, project_code=f"PRJ_{project_b_id}", name="Project B", timezone="UTC")
         db.add(project_b)
+        await db.flush()
         msg = Message(id=message_id, project_id=project_b_id, direction=MessageDirection.INBOUND, platform="test", provider="test", status="queued", content="hello")
         db.add(msg)
         await db.commit()
@@ -614,12 +731,17 @@ async def test_mark_message_read_mutation_isolation():
     project_b_id = uuid4()
     message_id = uuid4()
     async with AsyncSessionLocal() as db:
+        await set_tenant_seed_context(db, user_id=user_id, project_id=project_id)
         user = User(id=user_id, email=f"test_{user_id}@example.com", password_hash="hash", role="admin")
         db.add(user)
+        await db.flush()
         project = Project(id=project_id, owner_id=user_id, project_code=f"PRJ_{project_id}", name="Test Project", timezone="UTC")
         db.add(project)
+        await db.flush()
+        await set_tenant_seed_context(db, user_id=user_id, project_id=project_b_id)
         project_b = Project(id=project_b_id, owner_id=user_id, project_code=f"PRJ_{project_b_id}", name="Project B", timezone="UTC")
         db.add(project_b)
+        await db.flush()
         msg = Message(id=message_id, project_id=project_b_id, direction=MessageDirection.INBOUND, platform="test", provider="test", status="queued", content="hello", is_read=False)
         db.add(msg)
         await db.commit()
@@ -635,6 +757,7 @@ async def test_mark_message_read_mutation_isolation():
 
     # Verify message was NOT modified
     async with AsyncSessionLocal() as db:
+        await set_tenant_seed_context(db, project_id=project_b_id)
         stmt = select(Message).where(Message.id == message_id)
         result = await db.execute(stmt)
         msg = result.scalar_one()

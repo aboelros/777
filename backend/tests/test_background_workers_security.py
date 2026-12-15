@@ -6,51 +6,58 @@ from app.db.models import Integration, IntegrationStatus, Message, Project
 from app.workers.tasks.core import sync_shopify_orders, verify_integration, send_message_task, generate_ai_response
 from app.workers.tasks.ai_tasks import sync_integration_data, process_incoming_message
 from app.core.database import AsyncSessionLocal
+from tests.db_test_config import set_tenant_seed_context
 
 pytestmark = pytest.mark.asyncio
 
 async def setup_data():
     from app.db.models import User
     async with AsyncSessionLocal() as db:
-        user = User(email=f"test_{uuid4()}@example.com", password_hash="pw", is_active=True)
+        user_id = uuid4()
+        proj_a_id = uuid4()
+        proj_b_id = uuid4()
+
+        await set_tenant_seed_context(db, user_id=user_id, project_id=proj_a_id)
+        user = User(id=user_id, email=f"test_{uuid4()}@example.com", password_hash="pw", is_active=True)
         db.add(user)
-        await db.commit()
-        await db.refresh(user)
-        
-        proj_a = Project(name="Project A", project_code=str(uuid4())[:8], owner_id=user.id)
-        proj_b = Project(name="Project B", project_code=str(uuid4())[:8], owner_id=user.id)
+        await db.flush()
+
+        proj_a = Project(id=proj_a_id, name="Project A", project_code=str(uuid4())[:8], owner_id=user.id)
         db.add(proj_a)
-        db.add(proj_b)
-        await db.commit()
-        await db.refresh(proj_a)
-        await db.refresh(proj_b)
-        
+        await db.flush()
+
         int_a = Integration(
+            id=uuid4(),
             project_id=proj_a.id,
             provider="shopify",
             status=IntegrationStatus.CONNECTED,
             config={"shop_url": "a.myshopify.com"}
         )
+        db.add(int_a)
+        await db.flush()
+
+        await set_tenant_seed_context(db, user_id=user_id, project_id=proj_b_id)
+        proj_b = Project(id=proj_b_id, name="Project B", project_code=str(uuid4())[:8], owner_id=user.id)
+        db.add(proj_b)
+        await db.flush()
+
         int_b = Integration(
+            id=uuid4(),
             project_id=proj_b.id,
             provider="shopify",
             status=IntegrationStatus.CONNECTED,
             config={"shop_url": "b.myshopify.com"}
         )
         msg_b = Message(
+            id=uuid4(),
             project_id=proj_b.id,
             provider="whatsapp",
             status="pending",
             direction="outbound",
             content="test"
         )
-        db.add(int_a)
-        db.add(int_b)
-        db.add(msg_b)
+        db.add_all([int_b, msg_b])
         await db.commit()
-        await db.refresh(int_a)
-        await db.refresh(int_b)
-        await db.refresh(msg_b)
         return proj_a.id, proj_b.id, int_a.id, int_b.id, msg_b.id
 
 def run_celery_task_sync(task_func, *args, **kwargs):

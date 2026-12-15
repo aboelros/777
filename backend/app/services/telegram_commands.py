@@ -12,10 +12,8 @@ from sqlalchemy import select
 from app.domains.products.models import Product
 from app.domains.orders.models import Order
 from app.domains.integrations.models import Integration
-from app.core.database import AsyncSessionLocal
 
 logger = structlog.get_logger(__name__)
-
 
 async def handle_start_command(
     chat_id: str,
@@ -58,7 +56,6 @@ How can I assist you today?
     )
     
     logger.info("Start command executed", chat_id=chat_id, project_id=str(project_id))
-
 
 async def handle_products_command(
     chat_id: str,
@@ -113,7 +110,6 @@ async def handle_products_command(
             chat_id=chat_id,
             text="❌ Error loading products. Please try again later."
         )
-
 
 async def handle_track_command(
     chat_id: str,
@@ -175,7 +171,6 @@ async def handle_track_command(
             text="❌ Error loading orders. Please try again later."
         )
 
-
 async def handle_rate_command(
     chat_id: str,
     project_id: UUID,
@@ -217,7 +212,6 @@ Just reply with a number (1-5) and any comments!
     )
     
     logger.info("Rate command executed", chat_id=chat_id, project_id=str(project_id))
-
 
 async def process_telegram_command(
     text: str,

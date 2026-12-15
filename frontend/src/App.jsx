@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useRef, useEffect, useState, lazy, Suspense } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, Outlet, useLocation } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { ErrorBoundary } from 'react-error-boundary';
@@ -9,11 +9,12 @@ import { PageLoader } from './components/ui/LoadingSpinner';
 import { useAuthStore } from './store/authStore';
 import { useProjectStore } from './store/projectStore';
 import useThemeStore from './store/themeStore';
-import CreateProjectModal from './components/CreateProjectModal';
-import Sidebar from './components/Sidebar';
-import Header from './components/Header';
-import CommandPalette from './components/CommandPalette';
-import { lazy, Suspense } from 'react';
+
+// Lazy loaded shell components so public routes (/login, etc.) do not download the authenticated shell
+const CreateProjectModal = lazy(() => import('./components/CreateProjectModal'));
+const Sidebar = lazy(() => import('./components/Sidebar'));
+const Header = lazy(() => import('./components/Header'));
+const CommandPalette = lazy(() => import('./components/CommandPalette'));
 
 // Lazy loaded feature pages
 const Dashboard = lazy(() => import('./features/analytics/pages/Dashboard'));
@@ -27,6 +28,8 @@ const TikTokCallback = lazy(() => import('./features/integrations/pages/TikTokCa
 const ShopifyCallback = lazy(() => import('./features/integrations/pages/ShopifyCallback'));
 const PrivacyPolicy = lazy(() => import('./features/common/pages/PrivacyPolicy'));
 const TermsOfService = lazy(() => import('./features/common/pages/TermsOfService'));
+const AcceptInvitation = lazy(() => import('./features/auth/pages/AcceptInvitation'));
+const VerifyEmail = lazy(() => import('./features/auth/pages/VerifyEmail'));
 const Messages = lazy(() => import('./features/messages/pages/Messages'));
 const Orders = lazy(() => import('./features/orders/pages/Orders'));
 const OrderTracking = lazy(() => import('./features/orders/pages/OrderTracking'));
@@ -79,6 +82,15 @@ function ProtectedRoute({ children }) {
 // Main Layout
 function MainLayout() {
   const location = useLocation();
+  const drawer = useRef(null);
+  const [compact, setCompact] = useState(() => window.matchMedia('(max-width: 1023px)').matches);
+  useEffect(() => {
+    const query = window.matchMedia('(max-width: 1023px)');
+    const resize = () => setCompact(query.matches);
+    query.addEventListener('change', resize);
+    return () => query.removeEventListener('change', resize);
+  }, []);
+  useEffect(() => { drawer.current?.close(); }, [location.key]);
   const isInbox = location.pathname.startsWith('/inbox') || location.pathname.startsWith('/messages');
   const testingMode = import.meta.env.VITE_TESTING_MODE === 'true';
   const [showCreateProject, setShowCreateProject] = useState(false);
@@ -89,18 +101,37 @@ function MainLayout() {
   }, [loadProjects]);
 
   return (
-    <div className="flex h-screen bg-[#030712] overflow-hidden selection:bg-sky-500/30 selection:text-white relative">
-      {/* Liquid Ambient Auroras & Chromatic Light Leaks */}
-      <div className="fixed inset-0 pointer-events-none overflow-hidden z-0">
-        <div className="absolute -top-[12%] left-[12%] w-[700px] h-[700px] bg-gradient-to-br from-sky-500/20 via-blue-600/12 to-transparent rounded-full blur-[140px] animate-pulse" style={{ animationDuration: '9s' }} />
-        <div className="absolute top-[30%] -right-[8%] w-[650px] h-[650px] bg-gradient-to-bl from-indigo-500/18 via-purple-600/10 to-transparent rounded-full blur-[150px] animate-pulse" style={{ animationDuration: '11s' }} />
-        <div className="absolute -bottom-[15%] left-[25%] w-[800px] h-[800px] bg-gradient-to-tr from-cyan-500/14 via-emerald-600/8 to-transparent rounded-full blur-[160px]" />
-      </div>
+    <div className="flex h-screen h-dvh bg-[#030712] overflow-hidden selection:bg-sky-500/30 selection:text-white relative">
+      {/* Static Ambient Radial Gradients (GPU-lightweight) */}
+      <div
+        className="fixed inset-0 pointer-events-none overflow-hidden z-0"
+        style={{
+          backgroundImage:
+            'radial-gradient(circle at 25% 10%, rgba(14,165,233,0.12), transparent 45%), radial-gradient(circle at 85% 45%, rgba(99,102,241,0.10), transparent 45%), radial-gradient(circle at 40% 90%, rgba(6,182,212,0.08), transparent 50%)',
+        }}
+      />
 
-      <Sidebar />
-      <div className="flex-1 flex flex-col min-w-0 h-full relative overflow-hidden bg-[#070b18]/65 backdrop-blur-2xl border-l border-white/10 z-10 shadow-[inset_0_1px_1px_rgba(255,255,255,0.08)]">
+      {compact ? (
+        <dialog ref={drawer} aria-label="Main navigation"
+          className="m-0 h-dvh max-h-none bg-slate-950 text-white backdrop:bg-black/70">
+          <button type="button" className="w-full p-3 text-start focus-visible:ring-2"
+            onClick={() => drawer.current.close()}>× Close menu</button>
+          <div className="flex h-[calc(100dvh-3rem)]" onClick={event => {
+            if (event.target.closest('a')) drawer.current.close();
+          }}>
+            <Sidebar />
+          </div>
+        </dialog>
+      ) : <Sidebar />}
+      <div className="flex-1 flex flex-col min-w-0 h-full relative overflow-hidden bg-[#070b18]/90 border-l border-white/10 z-10 shadow-[inset_0_1px_1px_rgba(255,255,255,0.08)]">
+        {compact && (
+          <button type="button" aria-haspopup="dialog" onClick={() => drawer.current.showModal()}
+            className="self-start px-4 py-3 text-sm font-semibold text-white focus-visible:ring-2">
+            ☰ Menu
+          </button>
+        )}
         <Header />
-        <main className={`flex-1 min-h-0 h-full flex flex-col ${isInbox ? 'overflow-hidden' : 'overflow-y-auto overflow-x-hidden custom-scrollbar'}`}>
+        <main className={`flex-1 min-w-0 min-h-0 h-full flex flex-col ${isInbox ? 'overflow-hidden' : 'overflow-y-auto overflow-x-hidden custom-scrollbar'}`}>
           <Outlet />
         </main>
 
@@ -117,13 +148,16 @@ function MainLayout() {
       </div>
 
       {/* Create Project Modal */}
-      <CreateProjectModal
-        isOpen={showCreateProject}
-        onClose={() => setShowCreateProject(false)}
-      />
-
-      {/* Global Command Palette */}
-      <CommandPalette />
+      <Suspense fallback={null}>
+        {showCreateProject && (
+          <CreateProjectModal
+            isOpen={showCreateProject}
+            onClose={() => setShowCreateProject(false)}
+          />
+        )}
+        {/* Global Command Palette */}
+        <CommandPalette />
+      </Suspense>
     </div>
   );
 }
@@ -140,24 +174,25 @@ function App() {
   return (
     <QueryClientProvider client={queryClient}>
       <BrowserRouter>
-        <Suspense fallback={<PageLoader />}>
-          <Routes>
-            {/* Public Routes */}
-            <Route path="/login" element={<Login />} />
-            <Route path="/privacy-policy" element={<PrivacyPolicy />} />
-            <Route path="/terms" element={<TermsOfService />} />
-            <Route path="/terms-of-service" element={<TermsOfService />} />
+        <ErrorBoundary FallbackComponent={ErrorFallback}>
+          <Suspense fallback={<PageLoader />}>
+            <Routes>
+              {/* Public Routes */}
+              <Route path="/login" element={<Login />} />
+              <Route path="/accept-invitation" element={<AcceptInvitation />} />
+              <Route path="/verify-email" element={<VerifyEmail />} />
+              <Route path="/privacy-policy" element={<PrivacyPolicy />} />
+              <Route path="/terms" element={<TermsOfService />} />
+              <Route path="/terms-of-service" element={<TermsOfService />} />
 
-            {/* Protected Routes */}
-            <Route
-              element={
-                <ErrorBoundary FallbackComponent={ErrorFallback}>
+              {/* Protected Routes */}
+              <Route
+                element={
                   <ProtectedRoute>
                     <MainLayout />
                   </ProtectedRoute>
-                </ErrorBoundary>
-              }
-            >
+                }
+              >
               <Route path="/" element={<Dashboard />} />
               <Route path="/projects" element={<Projects />} />
               <Route path="/assistant" element={<Assistant />} />
@@ -185,7 +220,8 @@ function App() {
               <Route path="*" element={<Navigate to="/" replace />} />
             </Route>
           </Routes>
-        </Suspense>
+          </Suspense>
+        </ErrorBoundary>
       </BrowserRouter>
 
       {/* Toast Notifications */}

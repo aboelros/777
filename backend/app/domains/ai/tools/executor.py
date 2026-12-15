@@ -135,35 +135,50 @@ class SecureToolExecutor:
 
     async def _handle_search_products(self, args: SearchProductsInput, context: TenantContext) -> Dict[str, Any]:
         if self.uow:
-            from app.domains.products.repository import ProductRepository
+            from app.domains.products.repository_catalog import CatalogRepository
             async with self.uow as uow:
-                repo = ProductRepository(uow.session)
-                products = await repo.search(project_id=context.project_id, query=args.query, limit=args.limit)
+                repo = CatalogRepository(uow.session)
+                products, total = await repo.list_products(
+                    project_id=context.project_id,
+                    search=args.query,
+                    limit=args.limit
+                )
                 return {
                     "results": [
-                        {"id": str(p.id), "name": p.name, "price": float(p.price or 0.0), "stock_quantity": p.stock_quantity, "is_in_stock": p.stock_quantity > 0}
+                        {
+                            "id": str(p.id),
+                            "name": p.name,
+                            "price": float(p.price or 0.0),
+                            "currency": p.currency,
+                            "stock_quantity": p.stock_quantity,
+                            "is_in_stock": p.in_stock and p.stock_quantity > 0,
+                            "variants_count": len(p.variants) if p.variants else 0
+                        }
                         for p in products
                     ],
-                    "count": len(products)
+                    "count": total
                 }
         return {"results": [], "count": 0}
 
     async def _handle_check_inventory(self, args: CheckInventoryInput, context: TenantContext) -> Dict[str, Any]:
         if self.uow:
-            from app.domains.products.repository import ProductRepository
+            from app.domains.ai.tools.service_grounding import CatalogGroundingService
             async with self.uow as uow:
-                repo = ProductRepository(uow.session)
-                products = await repo.search(project_id=context.project_id, query=args.product_name_or_id, limit=1)
-                if products:
-                    p = products[0]
-                    label = "In Stock" if p.stock_quantity > 5 else ("Limited availability" if p.stock_quantity > 0 else "Out of stock")
-                    return {
-                        "product_name": p.name,
-                        "in_stock": p.stock_quantity > 0,
-                        "status_label": label,
-                        "unit_price": float(p.price or 0.0)
-                    }
-        return {"product_name": args.product_name_or_id, "in_stock": False, "status_label": "Out of stock"}
+                grounding = CatalogGroundingService(uow.session)
+                fact = await grounding.ground_product_query(
+                    project_id=context.project_id,
+                    query=args.product_name_or_id
+                )
+                return {
+                    "product_name": fact.product_name or args.product_name_or_id,
+                    "in_stock": fact.is_in_stock,
+                    "status_label": fact.availability_label,
+                    "unit_price": float(fact.effective_price or fact.price or 0.0),
+                    "currency": fact.currency,
+                    "is_grounded": fact.is_grounded,
+                    "variant_title": fact.variant_title
+                }
+        return {"product_name": args.product_name_or_id, "in_stock": False, "status_label": "Out of stock", "unit_price": 0.0}
 
     async def _handle_get_order_status(
         self,

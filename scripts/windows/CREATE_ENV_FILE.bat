@@ -1,4 +1,7 @@
 @echo off
+REM Disabled: legacy dual-database setup must not write credentials into backend/.env.
+echo This legacy setup script is disabled. Configure the current database through secret settings.
+exit /b 1
 REM Create backend/.env file with Supabase configuration
 
 echo Creating backend/.env file with Supabase databases...
@@ -9,10 +12,10 @@ echo # DATABASE CONFIGURATION - DUAL DATABASE WITH SUPABASE
 echo # ============================================================================
 echo.
 echo # Auth Database ^(Supabase - users and authentication^)
-echo AUTH_DATABASE_URL=postgresql+asyncpg://postgres:10052008mariem@db.gznafnmgtrgtlxzxxbzy.supabase.co:5432/postgres
+echo AUTH_DATABASE_URL=SET_IN_SECRET_MANAGER
 echo.
 echo # Application Database ^(Supabase - projects, orders, messages^)
-echo APP_DATABASE_URL=postgresql+asyncpg://postgres:10052008mariem@db.vjdbthhdyemeugyhucoq.supabase.co:5432/postgres
+echo APP_DATABASE_URL=SET_IN_SECRET_MANAGER
 echo.
 echo # Connection Pool Settings
 echo DB_POOL_SIZE=20
@@ -49,7 +52,7 @@ echo # =========================================================================
 echo # GEMINI AI API
 echo # ============================================================================
 echo.
-echo GEMINI_API_KEY=AIzaSyAqai9GTZ7ebu0k7kl0Jdrh9zADo_lGfxM
+echo GEMINI_API_KEY=your_gemini_api_key_here
 echo GEMINI_MODEL=gemini-1.5-pro-latest
 echo.
 echo # ============================================================================
@@ -73,8 +76,8 @@ echo SUCCESS! backend/.env file created!
 echo ========================================
 echo.
 echo Your Supabase databases are configured:
-echo   Auth DB: gznafnmgtrgtlxzxxbzy.supabase.co
-echo   App DB:  vjdbthhdyemeugyhucoq.supabase.co
+echo   Auth DB: YOUR_PROJECT_REF.supabase.co
+echo   App DB:  YOUR_PROJECT_REF.supabase.co
 echo.
 echo Now restart your containers:
 echo   docker-compose down

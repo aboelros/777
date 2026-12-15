@@ -126,33 +126,32 @@ def test_send_message_task_rejects_ai_bypass_and_allows_authorized_human():
     pid, mid = uuid4(), uuid4()
 
     # 1. AI sender rejected before integration lookup or provider send
-    ai_msg = SimpleNamespace(
-        id=mid, project_id=pid, status="queued", direction=MessageDirection.OUTBOUND,
-        sender={"type": "ai_assistant"}, provider="telegram", platform="telegram",
-        recipient={"id": "123"}, content="ai text",
-    )
     db_ai = _mock_db()
-    db_ai.execute = AsyncMock(return_value=MagicMock(scalar_one_or_none=MagicMock(return_value=ai_msg)))
+    db_ai.execute = AsyncMock(side_effect=[
+        MagicMock(fetchone=MagicMock(return_value=None)),  # atomic UPDATE returns 0 rows
+        MagicMock(fetchone=MagicMock(return_value=("queued", "outbound", {"type": "ai_assistant"}, {}))),  # diagnostic SELECT
+        MagicMock(),  # terminalize UPDATE to failed
+    ])
     with patch.object(send_message_task, "tenant_db", _tdb_cm(db_ai)), \
-         patch("app.services.integrations.telegram.TelegramService.send_message", AsyncMock()) as m_tg:
+         patch("app.services.integrations.whatsapp_transport.send_queued_whatsapp", AsyncMock()) as m_wa:
         res_ai = send_message_task.run(str(pid), str(mid))
     assert res_ai == {"status": "rejected", "reason": "durable_dispatch_authorization_required"}
-    m_tg.assert_not_called()
+    m_wa.assert_not_called()
 
     # 2. Explicit human sender with user_id succeeds even without AI lease
-    human_msg = SimpleNamespace(
-        id=mid, project_id=pid, status="queued", direction=MessageDirection.OUTBOUND,
-        sender={"type": "human", "user_id": str(uuid4())}, provider="telegram", platform="telegram",
-        recipient={"id": "123"}, content="human reply", external_id=None, sent_at=None,
-    )
-    integ = SimpleNamespace(config={"api_key": "tg-test-key"})
+    integ = SimpleNamespace(config={}, extra_data={})
     db_h = _mock_db()
+    claimed_row = (mid, pid, "whatsapp", "whatsapp", "human reply", {"phone": "+201234567890"}, {"fencing_token": 1}, 1)
     db_h.execute = AsyncMock(side_effect=[
-        MagicMock(scalar_one_or_none=MagicMock(return_value=human_msg)),
-        MagicMock(scalar_one_or_none=MagicMock(return_value=integ)),
+        MagicMock(fetchone=MagicMock(return_value=claimed_row)),  # atomic claim UPDATE RETURNING
+        MagicMock(scalar_one_or_none=MagicMock(return_value=integ)),  # Integration lookup
+        MagicMock(fetchone=MagicMock(return_value=(mid,))),  # fenced_complete_message_dispatch
     ])
     with patch.object(send_message_task, "tenant_db", _tdb_cm(db_h)), \
-         patch("app.services.integrations.telegram.TelegramService.send_message", AsyncMock(return_value={"result": {"message_id": 77}})) as m_tg2:
+         patch("app.services.integration_policy_service.resolve_effective_policy", AsyncMock(return_value={"blocked_by": None, "effective_enabled": True})), \
+         patch("app.services.integration_policy_service.is_integration_enabled", AsyncMock(return_value=True)), \
+         patch("app.services.subscription_service.SubscriptionService.dispatch_quota", AsyncMock()), \
+         patch("app.services.integrations.whatsapp_transport.send_queued_whatsapp", AsyncMock(return_value="wamid-human-77")) as m_wa2:
         res_h = send_message_task.run(str(pid), str(mid))
     assert res_h == {"status": "sent", "message_id": str(mid)}
-    m_tg2.assert_awaited_once()
+    m_wa2.assert_awaited_once()

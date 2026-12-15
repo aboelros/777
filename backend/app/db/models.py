@@ -7,6 +7,7 @@ This file proxies the imports to preserve backward compatibility for tests and l
 from app.domains.auth.models import *
 from app.domains.projects.models import *
 from app.domains.integrations.models import *
+from app.domains.integrations.policy_models import *
 from app.domains.orders.models import *
 from app.domains.messages.models import *
 from app.domains.ai.models import *

@@ -51,7 +51,7 @@ async def abort_if_takeover_active(
     if cust is None:
         reason = "customer_not_found_or_tenant_mismatch"
         target_status = DispatchIntentStatus.FAILED
-    elif is_takeover_active(cust.ai_enabled, cust.extra_data):
+    elif is_takeover_active(getattr(cust, "ai_enabled", True), getattr(cust, "extra_data", {})):
         reason = "human_takeover_active"
         target_status = DispatchIntentStatus.CANCELLED_TAKEOVER_SUPERSEDED
     else:
@@ -123,10 +123,11 @@ async def authorize_ai_dispatch(
         await db.commit()
         return False, None
 
-    if intent.status in ("PROVIDER_ACCEPTED", "SENT", "DELIVERY_CONFIRMED"):
+    intent_status = getattr(intent, "status", None)
+    if intent_status in ("PROVIDER_ACCEPTED", "SENT", "DELIVERY_CONFIRMED"):
         await complete_outbox_job(db, dedup_key)
         return False, None
-    if intent.status in (
+    if intent_status in (
         "UNCERTAIN",
         "MANUAL_RECONCILIATION_REQUIRED",
         "CANCELLED_TAKEOVER_SUPERSEDED",
@@ -134,18 +135,19 @@ async def authorize_ai_dispatch(
         "SENT_POST_TAKEOVER_RACE",
     ):
         await fail_outbox_job(
-            db, dedup_key, f"intent_fenced:{intent.status}", retryable=False, auto_commit=False
+            db, dedup_key, f"intent_fenced:{intent_status}", retryable=False, auto_commit=False
         )
         await db.commit()
         return False, None
-    if intent.status == "DISPATCHING" and intent.is_lease_active():
+    is_active_lease = intent.is_lease_active() if hasattr(intent, "is_lease_active") else False
+    if intent_status == "DISPATCHING" and is_active_lease:
         await fail_outbox_job(db, dedup_key, "dispatch_lease_active", retryable=True, auto_commit=False)
         await db.commit()
         return False, None
     if (
-        intent.status == "DISPATCHING"
+        intent_status == "DISPATCHING"
         and getattr(intent, "dispatch_phase", None) == DispatchPhase.INVOKING.value
-        and not intent.is_lease_active()
+        and not is_active_lease
     ):
         reason = "intent_fenced:stale_invoking"
         if intent.lease_token:
@@ -177,7 +179,7 @@ async def authorize_ai_dispatch(
 
     lease_token = await bridge_claim_lease(db, message_id, customer_id, worker_id=worker_id)
     if lease_token is None:
-        if intent.attempt_count >= intent.max_attempts:
+        if getattr(intent, "attempt_count", 0) >= getattr(intent, "max_attempts", 3):
             await fail_outbox_job(db, dedup_key, "max_attempts_exhausted", retryable=False, auto_commit=False)
         else:
             await fail_outbox_job(db, dedup_key, "dispatch_lease_unavailable", retryable=True, auto_commit=False)

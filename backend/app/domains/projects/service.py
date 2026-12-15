@@ -5,6 +5,7 @@ from sqlalchemy import select
 
 from app.core.uow import UnitOfWork
 from app.core.context import TenantContext
+from app.api.dependencies.tenant import set_user_session_context
 from app.domains.projects.models import Project, ProjectMember, ProjectRole
 from app.domains.auth.models import User
 from app.domains.projects.repository import ProjectRepository, ProjectMemberRepository
@@ -16,6 +17,8 @@ class ProjectService:
 
     async def create_project(self, user_id: str, project_data: ProjectCreate) -> dict:
         async with self.uow as uow:
+            user_uuid = UUID(user_id)
+            await set_user_session_context(uow.session, user_uuid)
             project_repo = ProjectRepository(uow.session)
             
             new_project = Project(
@@ -24,10 +27,11 @@ class ProjectService:
                 description=project_data.description,
                 timezone=getattr(project_data, "timezone", "UTC"),
                 settings=getattr(project_data, "settings", {}),
-                owner_id=UUID(user_id)
+                owner_id=user_uuid
             )
             project_repo.add(new_project)
             await uow.commit()
+            await set_user_session_context(uow.session, user_uuid)
             await uow.session.refresh(new_project)
             
             result = new_project.__dict__.copy()
@@ -37,10 +41,11 @@ class ProjectService:
 
     async def get_user_projects(self, user_id: str) -> List[dict]:
         async with self.uow as uow:
+            user_uuid = UUID(user_id)
+            await set_user_session_context(uow.session, user_uuid)
             project_repo = ProjectRepository(uow.session)
             member_repo = ProjectMemberRepository(uow.session)
             
-            user_uuid = UUID(user_id)
             owned_projects = await project_repo.get_owned_projects(user_uuid)
             member_projects = await member_repo.get_member_projects(user_uuid)
             

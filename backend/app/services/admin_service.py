@@ -201,37 +201,113 @@ class AdminService:
 
     @staticmethod
     async def override_subscription(
-        db: AsyncSession, user_id: UUID, tier: Optional[str] = None, limits: Optional[Dict[str, int]] = None
+        db: AsyncSession,
+        user_id: UUID,
+        tier: Optional[str] = None,
+        limits: Optional[Dict[str, int]] = None,
+        billing_cycle: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         """Manually override a user's subscription tier and resource limits."""
+        from app.api.dependencies.tenant import set_user_session_context
+        from app.domains.billing.models import SubscriptionStatus
+
+        await set_user_session_context(db, user_id)
         res = await db.execute(select(Subscription).where(Subscription.user_id == user_id))
         sub = res.scalar_one_or_none()
+        previous_tier = (
+            (sub.tier.value if hasattr(sub.tier, "value") else str(sub.tier))
+            if sub else "none"
+        )
         if not sub:
-            # Create default subscription if not present
+            # Create subscription entitlement record if not present (no fake billing/Stripe IDs)
             sub = Subscription(user_id=user_id)
             db.add(sub)
 
         if tier:
+            from app.core.subscription_plans import TIER_LIMITS
             try:
                 sub.tier = SubscriptionTier(tier.lower())
-            except ValueError:
-                pass
+            except ValueError as exc:
+                from fastapi import HTTPException
+                raise HTTPException(status_code=422, detail=f"Invalid subscription tier: {tier}") from exc
+            catalog = TIER_LIMITS.get(sub.tier, {})
+            if catalog:
+                sub.limit_messages = int(catalog["messages"])
+                sub.limit_orders = int(catalog["orders"])
+                sub.limit_ai_requests = int(catalog["ai_requests"])
+                sub.limit_projects = int(catalog["projects"])
+                sub.limit_integrations = int(catalog["integrations"])
+                sub.limit_storage_gb = float(catalog["storage_gb"])
+                sub.limit_team_members = int(catalog["team_members"])
+                sub.features = {k: v for k, v in catalog.items() if isinstance(v, bool)}
+
+        if billing_cycle:
+            if billing_cycle not in {"monthly", "annually", "internal_owner_test"}:
+                from fastapi import HTTPException
+                raise HTTPException(status_code=422, detail=f"Invalid billing_cycle: {billing_cycle}")
+            sub.billing_cycle = billing_cycle
+            if billing_cycle == "internal_owner_test":
+                sub.status = SubscriptionStatus.ACTIVE
+                sub.price_monthly = 0.0
+                sub.price_annually = 0.0
+                sub.trial_ends_at = None
+                sub.expires_at = None
 
         if limits:
+            allowed_limit_keys = {
+                "limit_messages", "limit_orders", "limit_ai_requests",
+                "limit_projects", "limit_integrations", "limit_storage_gb", "limit_team_members",
+            }
+            unknown_keys = set(limits.keys()) - allowed_limit_keys
+            if unknown_keys:
+                from fastapi import HTTPException
+                raise HTTPException(status_code=422, detail=f"Unsupported limit fields: {sorted(unknown_keys)}")
+            max_bounds = {
+                "limit_messages": 100_000_000,
+                "limit_orders": 10_000_000,
+                "limit_ai_requests": 100_000_000,
+                "limit_projects": 10_000,
+                "limit_integrations": 10_000,
+                "limit_storage_gb": 100_000,
+                "limit_team_members": 10_000,
+            }
+            for k, v in limits.items():
+                if v is None or v < 0 or v > max_bounds[k]:
+                    from fastapi import HTTPException
+                    raise HTTPException(
+                        status_code=422,
+                        detail=f"Invalid quota value for {k}: must be between 0 and {max_bounds[k]}",
+                    )
             if "limit_messages" in limits:
-                sub.limit_messages = limits["limit_messages"]
+                sub.limit_messages = int(limits["limit_messages"])
             if "limit_orders" in limits:
-                sub.limit_orders = limits["limit_orders"]
+                sub.limit_orders = int(limits["limit_orders"])
             if "limit_ai_requests" in limits:
-                sub.limit_ai_requests = limits["limit_ai_requests"]
+                sub.limit_ai_requests = int(limits["limit_ai_requests"])
+            if "limit_projects" in limits:
+                sub.limit_projects = int(limits["limit_projects"])
+            if "limit_integrations" in limits:
+                sub.limit_integrations = int(limits["limit_integrations"])
+            if "limit_storage_gb" in limits:
+                sub.limit_storage_gb = float(limits["limit_storage_gb"])
+            if "limit_team_members" in limits:
+                sub.limit_team_members = int(limits["limit_team_members"])
 
         await db.commit()
+        await set_user_session_context(db, user_id)
         await db.refresh(sub)
         return {
             "id": str(sub.id),
+            "previous_tier": previous_tier,
             "tier": sub.tier.value if hasattr(sub.tier, "value") else str(sub.tier),
             "status": sub.status.value if hasattr(sub.status, "value") else str(sub.status),
+            "billing_cycle": sub.billing_cycle,
             "limit_messages": sub.limit_messages,
             "limit_orders": sub.limit_orders,
             "limit_ai_requests": sub.limit_ai_requests,
+            "limit_projects": sub.limit_projects,
+            "limit_integrations": sub.limit_integrations,
+            "limit_storage_gb": sub.limit_storage_gb,
+            "limit_team_members": sub.limit_team_members,
+            "features": sub.features,
         }

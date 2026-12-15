@@ -11,6 +11,8 @@ from app.domains.integrations.models import Integration, IntegrationStatus
 from app.domains.integrations.repository import IntegrationRepository
 from app.api.v1.messages import _to_absolute_url, _get_api_base_url
 
+from app.services.integration_policy_service import is_integration_enabled
+
 router = APIRouter()
 logger = structlog.get_logger(__name__)
 
@@ -33,6 +35,8 @@ async def get_social_accounts(
 
     accounts = []
     for integration in valid_integrations:
+        if not await is_integration_enabled(db, context.project_id, integration.provider):
+            continue
         config = integration.config or {}
         name = "Unknown Account"
         username = None
@@ -64,7 +68,7 @@ async def get_social_accounts(
                 from app.services.webhook_processor import WebhookProcessor
                 from fastapi import BackgroundTasks
                 processor = WebhookProcessor(db, BackgroundTasks())
-                stored_url = await processor._persist_avatar(context.project_id, integration.id, profile_pic)
+                stored_url = await processor.enricher.persist_avatar(context.project_id, integration.id, profile_pic)
                 if stored_url:
                     new_extra = dict(integration.extra_data or {})
                     new_extra["persistent_avatar_url"] = stored_url
@@ -111,6 +115,8 @@ async def get_live_feed(
 
     all_feed = []
     for integration in valid_integrations:
+        if not await is_integration_enabled(db, context.project_id, integration.provider):
+            continue
         try:
             if integration.provider == "facebook":
                 from app.services.integrations.facebook import FacebookClient

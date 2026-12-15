@@ -86,6 +86,7 @@ def test_scheduler_session_source_has_no_hardcoded_credentials():
 
 def test_secret_scanner_detects_and_redacts_all_target_patterns():
     samples = [
+        ("check_deploy.py", "Authorization: Bearer vcp_123456789012345678901234", "vercel_api_token", "runtime_credential", "vcp_123456789012345678901234"),
         ("backend/app/init.sql", "CREATE ROLE svc_user WITH LOGIN PASSWORD 'top_secret_sql_pw';", "sql_role_password", "runtime_credential", "top_secret_sql_pw"),
         ("backend/app/alter.sql", "ALTER ROLE svc_user WITH PASSWORD 'rotated_secret_pw';", "sql_role_password", "runtime_credential", "rotated_secret_pw"),
         ("backend/app/cfg.py", 'URL = "postgresql+asyncpg://user:dsn_secret_pw@db.internal:6543/postgres"', "dsn_embedded_credential", "runtime_credential", "dsn_secret_pw"),
@@ -102,3 +103,35 @@ def test_secret_scanner_detects_and_redacts_all_target_patterns():
         for f in findings:
             assert secret_val not in f.redacted_preview
             assert "<REDACTED>" in f.redacted_preview
+
+
+def test_secret_scanner_scans_frontend_source_files(tmp_path):
+    from scripts.secret_scan import scan_paths
+
+    source = tmp_path / "frontend" / "src" / "config.tsx"
+    source.parent.mkdir(parents=True)
+    source.write_text('const token = "vcp_123456789012345678901234";\n', encoding="utf-8")
+    findings = scan_paths([source], root=tmp_path)
+
+    assert len(findings) == 1
+    assert findings[0].rule == "vercel_api_token"
+    assert "123456789012345678901234" not in findings[0].redacted_preview
+
+
+def test_secret_scanner_distinguishes_rejected_placeholder_from_default():
+    rejected = "const FORBIDDEN_SECRETS = new Set([\n  'password123',\n]);\n"
+    assigned = "const apiKey = 'password123';\n"
+
+    assert scan_text(rejected, "whatsapp-gateway/src/middleware/auth.js") == []
+    findings = scan_text(assigned, "whatsapp-gateway/src/middleware/auth.js")
+    assert len(findings) == 1
+    assert findings[0].rule == "default_placeholder_credential"
+
+
+def test_secret_scanner_treats_only_local_ci_database_url_as_fixture():
+    local = scan_text('DATABASE_URL="postgresql://u:local_ci_pw@127.0.0.1:5432/test"', ".github/workflows/backend-ci.yml")
+    remote = scan_text('DATABASE_URL="postgresql://u:remote_pw@remote.example.org:5432/app"', ".github/workflows/backend-ci.yml")
+
+    assert len(local) == len(remote) == 1
+    assert local[0].classification == "test_fixture"
+    assert remote[0].classification == "runtime_credential"

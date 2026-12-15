@@ -7,6 +7,8 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import api from '@/services/api';
+import { capacityText, connectionError, refreshSlots, notifyVerification, usesGateway } from '../slotFeedback';
+import { useChannelAccess } from '@/features/integrations/useChannelCapabilities';
 import { useProjectStore } from '@/store/projectStore';
 import { useTranslation } from '@/lib/translations';
 import Button from '@/components/ui/Button';
@@ -19,6 +21,7 @@ import WhatsAppQRModal from '@/components/WhatsAppQRModal';
 
 export default function Integrations() {
   const { currentProject } = useProjectStore();
+  const { channels, capacity, connectable } = useChannelAccess(currentProject?.id);
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const { t } = useTranslation();
@@ -38,13 +41,13 @@ export default function Integrations() {
   });
 
   const availableIntegrations = [
-    { id: 'shopify', name: 'Shopify Store', icon: ShoppingBag, description: 'Sync products, inventory, and order fulfillment status automatically.', color: 'from-emerald-500 to-green-600' },
+    { id: 'shopify', name: 'Shopify Store', icon: ShoppingBag, comingSoon: true, description: 'Coming Soon — Shopify channel activation is not yet enabled.', color: 'from-emerald-500 to-green-600' },
     { id: 'whatsapp', name: 'WhatsApp Business', icon: MessageCircle, description: 'Autonomous sales assistant and conversational customer messaging.', color: 'from-green-500 to-emerald-600' },
-    { id: 'telegram', name: 'Telegram Bot', icon: Send, description: 'Direct customer support, alerts, and automated community response.', color: 'from-sky-500 to-blue-600' },
+    { id: 'telegram', name: 'Telegram Bot', icon: Send, comingSoon: true, description: 'Coming Soon — Telegram channel activation is not yet enabled.', color: 'from-sky-500 to-blue-600' },
     { id: 'instagram', name: 'Instagram Direct', icon: Instagram, description: 'Auto-reply to post comments and stories with product checkout links.', color: 'from-pink-500 to-rose-600' },
-    { id: 'facebook', name: 'Facebook Messenger', icon: Facebook, description: 'Instant page messaging and lead capture pipeline.', color: 'from-blue-600 to-indigo-700' },
-    { id: 'discord', name: 'Discord Community', icon: MessageSquare, description: 'Private VIP customer channels and automated support tickets.', color: 'from-indigo-500 to-purple-600' },
-    { id: 'tiktok', name: 'TikTok Shop', icon: Video, description: 'Live shopping inquiries, creator messaging, and order tracking.', color: 'from-slate-800 to-cyan-700' },
+    { id: 'facebook', name: 'Facebook Messenger', icon: Facebook, description: 'Manage customer conversations from your Facebook Page.', color: 'from-blue-600 to-indigo-700' },
+    { id: 'discord', name: 'Discord Community', icon: MessageSquare, comingSoon: true, description: 'Coming Soon — Discord channel activation is not yet available.', color: 'from-indigo-500 to-purple-600' },
+    { id: 'tiktok', name: 'TikTok Shop', icon: Video, comingSoon: true, description: 'Coming Soon — TikTok Shop activation is not yet available.', color: 'from-slate-800 to-cyan-700' },
   ];
 
   const { data: connectedIntegrations } = useQuery({
@@ -56,21 +59,19 @@ export default function Integrations() {
   const connectMutation = useMutation({
     mutationFn: (data) => api.integrations.create(currentProject?.id, data),
     onSuccess: (data) => {
-      toast.success(t('integrations.connect_success') || 'Channel connected successfully');
-      queryClient.invalidateQueries(['integrations', currentProject?.id]);
+      notifyVerification(toast, t, data);
+      refreshSlots(queryClient, currentProject?.id);
       setShowModal(false);
-      const isBaileys = data?.provider === 'whatsapp' && (
-        data?.config?.whatsapp_provider === 'baileys' ||
-        data?.extra_data?.provider === 'baileys' ||
-        credentials.whatsapp_provider === 'baileys'
-      );
-      if (isBaileys && data?.id) {
+      if (data?.status === 'pending' && usesGateway(data) && data.id) {
         setActiveWhatsAppIntegrationId(data.id);
         setQrModalOpen(true);
       }
       setCredentials({ apiKey: '', shopDomain: '', whatsappPhoneNumber: '', whatsappBusinessAccountId: '', whatsapp_provider: 'baileys' });
     },
-    onError: (err) => toast.error(err.response?.data?.detail || err.message || 'Connection failed'),
+    onError: (err) => {
+      refreshSlots(queryClient, currentProject?.id);
+      toast.error(connectionError(t, err));
+    },
   });
 
   const syncMutation = useMutation({
@@ -80,17 +81,21 @@ export default function Integrations() {
 
   const verifyMutation = useMutation({
     mutationFn: (integrationId) => api.integrations.verify(currentProject?.id, integrationId),
-    onSuccess: () => {
-      toast.success('Channel verified');
-      queryClient.invalidateQueries(['integrations', currentProject?.id]);
+    onError: (error) => {
+      toast.error(connectionError(t, error));
+      refreshSlots(queryClient, currentProject?.id);
+    },
+    onSuccess: (result) => {
+      notifyVerification(toast, t, result);
+      refreshSlots(queryClient, currentProject?.id);
     },
   });
 
-  const deleteMutation = useMutation({
-    mutationFn: (integrationId) => api.integrations.delete(currentProject?.id, integrationId),
+  const disconnectMutation = useMutation({
+    mutationFn: (integrationId) => api.integrations.update(currentProject?.id, integrationId, { status: 'disconnected' }),
     onSuccess: () => {
       toast.success('Integration disconnected');
-      queryClient.invalidateQueries(['integrations', currentProject?.id]);
+      refreshSlots(queryClient, currentProject?.id);
     },
   });
 
@@ -120,8 +125,8 @@ export default function Integrations() {
   };
 
   const handleConnectSubmit = () => {
-    if (!selectedProvider) return;
-    const configData = { ...credentials, auto_sync: true };
+    if (!connectable.includes(selectedProvider?.id)) return;
+    const configData = { ...credentials, api_key: credentials.apiKey, auto_sync: true };
     if (configData.whatsappPhoneNumber && !configData.phone_number) {
       configData.phone_number = configData.whatsappPhoneNumber;
     }
@@ -141,7 +146,7 @@ export default function Integrations() {
           <p className="text-sm text-text-secondary mt-1">{t('integrations.description')}</p>
         </div>
         <div className="flex items-center gap-3">
-          <Button onClick={handleMetaConnect} variant="primary" leftIcon={Sparkles}>
+          <Button disabled={!connectable.some(p => p === 'instagram' || p === 'whatsapp' || p === 'facebook')} onClick={handleMetaConnect} variant="primary" leftIcon={Sparkles}>
             Connect Meta
           </Button>
           <Button onClick={() => navigate('/integrations/manage')} variant="secondary" leftIcon={SettingsIcon}>
@@ -150,6 +155,7 @@ export default function Integrations() {
         </div>
       </div>
 
+      {capacity && <p role="status" className="text-sm text-text-secondary">{capacityText(t, capacity)}</p>}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
         {availableIntegrations.map((integration) => {
           const status = getStatus(integration.id);
@@ -157,16 +163,20 @@ export default function Integrations() {
           return (
             <IntegrationCard
               key={integration.id}
-              integration={integration}
+              integration={{ ...integration, unavailable: !channels.includes(integration.id), admissionBlocked: !connectable.includes(integration.id) }}
               status={status}
               hasIntegration={Boolean(extId)}
               existingIntegrationId={extId}
-              onConnect={() => { setSelectedProvider(integration); setShowModal(true); }}
+              onConnect={() => {
+                if (integration.comingSoon || !connectable.includes(integration.id)) return;
+                setSelectedProvider(integration);
+                setShowModal(true);
+              }}
               onSync={() => extId && syncMutation.mutate(extId)}
               onVerify={() => {
                 if (integration.id === 'whatsapp' && extId) {
                   const waItem = rawList.find((i) => i.id === extId) || getProviderIntegration('whatsapp');
-                  const isBaileys = waItem?.config?.whatsapp_provider === 'baileys' || waItem?.extra_data?.provider === 'baileys' || !waItem?.config?.access_token;
+                  const isBaileys = usesGateway(waItem);
                   if (isBaileys && waItem?.id) {
                     setActiveWhatsAppIntegrationId(waItem.id);
                     setQrModalOpen(true);
@@ -175,12 +185,12 @@ export default function Integrations() {
                 }
                 if (extId) verifyMutation.mutate(extId);
               }}
-              onDelete={() => extId && deleteMutation.mutate(extId)}
+              onDelete={() => extId && disconnectMutation.mutate(extId)}
               onOpenInstructions={() => { setSelectedInstructions(integration); setShowInstructions(true); }}
               isConnecting={connectMutation.isPending && selectedProvider?.id === integration.id}
               isSyncing={syncMutation.isPending}
               isVerifying={verifyMutation.isPending}
-              isDeleting={deleteMutation.isPending}
+              isDeleting={disconnectMutation.isPending}
             />
           );
         })}
@@ -188,15 +198,16 @@ export default function Integrations() {
 
       <ConnectedIntegrationsList
         integrations={connectedIntegrations}
-        onDelete={(id) => deleteMutation.mutate(id)}
+        channels={channels}
+        onDelete={(id) => disconnectMutation.mutate(id)}
         onSync={(id) => syncMutation.mutate(id)}
-        isDeleting={deleteMutation.isPending}
+        isDeleting={disconnectMutation.isPending}
         isSyncing={syncMutation.isPending}
         onManage={() => navigate('/integrations/manage')}
       />
 
       <IntegrationConnectModal
-        show={showModal}
+        show={showModal && connectable.includes(selectedProvider?.id)}
         selectedProvider={selectedProvider}
         credentials={credentials}
         setCredentials={setCredentials}
@@ -213,7 +224,7 @@ export default function Integrations() {
       />
 
       <WhatsAppQRModal
-        isOpen={qrModalOpen}
+        isOpen={qrModalOpen && channels.includes('whatsapp')}
         onClose={() => setQrModalOpen(false)}
         projectId={currentProject?.id}
         integrationId={activeWhatsAppIntegrationId || getIntegrationId('whatsapp')}

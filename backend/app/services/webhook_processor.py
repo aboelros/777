@@ -119,13 +119,23 @@ class WebhookProcessor:
             except IntegrityError:
                 await self.db.rollback()
                 customer = (await self.db.execute(query)).scalar_one()
-        # Opportunistic enrichment via enricher
-        if data.platform in ["facebook", "instagram"] and (not customer.name or customer.name == "Unknown"):
+        # Opportunistic enrichment via enricher (name placeholders or missing avatar)
+        placeholders = {"Unknown", "Instagram User", "Facebook User", "WhatsApp User", "User"}
+        cust_name = getattr(customer, "name", None)
+        needs_name = not cust_name or str(cust_name).strip() in placeholders
+        needs_avatar = not getattr(customer, "avatar_url", None)
+        if data.platform in ["facebook", "instagram"] and (needs_name or needs_avatar):
             prof = await self.enricher.fetch_meta_profile(context.project_id, data.platform, data.sender_id)
             if prof:
-                customer.name = prof.get("name") or customer.name
+                full_name = (
+                    prof.get("name")
+                    or " ".join(filter(None, [prof.get("first_name"), prof.get("last_name")])).strip()
+                    or None
+                )
+                if needs_name and full_name:
+                    customer.name = full_name
                 pic = prof.get("profile_pic") or prof.get("profile_picture_url")
-                if pic:
+                if needs_avatar and pic:
                     stored = await self.enricher.persist_avatar(context.project_id, customer.id, pic)
                     customer.avatar_url = stored or pic
                 self.db.add(customer)
@@ -180,7 +190,7 @@ class WebhookProcessor:
             cust_stmt = select(CustomerProfile).where(CustomerProfile.id == customer_id, CustomerProfile.project_id == context.project_id).with_for_update()
             locked_cust = (await self.db.execute(cust_stmt)).scalar_one_or_none()
             if locked_cust is not None:
-                takeover_active = dispatch_bridge.is_takeover_active(locked_cust.ai_enabled, locked_cust.extra_data)
+                takeover_active = dispatch_bridge.is_takeover_active(getattr(locked_cust, "ai_enabled", True), getattr(locked_cust, "extra_data", {}))
                 takeover_version = dispatch_bridge.extract_takeover_version(locked_cust.extra_data)
             self._last_takeover_active = takeover_active
             self.db.add(new_message)

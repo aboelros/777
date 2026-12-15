@@ -62,6 +62,10 @@ class LenientDotEnvSettingsSource(DotEnvSettingsSource):
         return super().decode_complex_value(field_name, field, value)
 
 
+# This build ships only these merchant channels. Stored preferences can narrow the set.
+CLOSED_BETA_CHANNELS = frozenset({"instagram", "whatsapp", "facebook"})
+
+
 class Settings(BaseSettings):
     """Application settings loaded from environment variables."""
     
@@ -94,6 +98,10 @@ class Settings(BaseSettings):
     DEBUG: bool = True
     API_VERSION: str = "v1"
     TESTING_MODE: bool = False  # Disable for production security
+    ALLOW_PUBLIC_SIGNUP: bool = False  # Invitation-only onboarding for Beta
+    ENABLE_IN_PROCESS_SMART_TRACKER: bool = False  # Opt-in only; disabled by default on FastAPI startup
+    ENABLE_CELERY_BEAT: bool = False  # Opt-in only; Beat scheduler disabled during initial Worker validation
+    CELERY_WORKER_QUEUES: str = "celery_probe"  # Safe validation default; explicit opt-in required for business queues
     
     # Test Isolation Guard
     TESTING: bool = False
@@ -331,6 +339,19 @@ class Settings(BaseSettings):
         return os.getenv("WHATSAPP_GATEWAY_API_KEY") or os.getenv("WAHA_API_KEY")
 
     WA_GATEWAY_WEBHOOK_PATH: str = "/api/v1/webhooks/wa-gateway"
+    MAX_RECOVERY_ATTEMPTS: int = 5
+
+    @validator("MAX_RECOVERY_ATTEMPTS", pre=True, always=True)
+    def validate_max_recovery_attempts(cls, v):
+        if v is None or v == "":
+            return 5
+        try:
+            parsed = int(v)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("MAX_RECOVERY_ATTEMPTS must be an integer between 1 and 100") from exc
+        if parsed < 1 or parsed > 100:
+            raise ValueError("MAX_RECOVERY_ATTEMPTS must be between 1 and 100")
+        return parsed
     
     # Legacy WhatsApp (deprecated - will be removed)
     WHATSAPP_BUSINESS_ID: Optional[str] = None
@@ -432,12 +453,15 @@ class Settings(BaseSettings):
     S3_ENDPOINT_URL: Optional[str] = None  # Required for Cloudflare R2
     S3_PUBLIC_DOMAIN: Optional[str] = None  # Public URL for accessing files
     
-    # Email
+    # Email & Invitations
     SMTP_HOST: Optional[str] = None
     SMTP_PORT: int = 587
     SMTP_USER: Optional[str] = None
     SMTP_PASSWORD: Optional[str] = None
-    FROM_EMAIL: str = "noreply@aisalescommander.com"
+    SMTP_USE_TLS: bool = True
+    FROM_EMAIL: str = "noreply@automio.online"
+    FRONTEND_URL: str = "https://app.automio.online"
+    INVITATION_EXPIRE_HOURS: int = 24
     
     # Billing
     STRIPE_SECRET_KEY: Optional[str] = None

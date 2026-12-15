@@ -162,7 +162,16 @@ class HybridRetriever:
             )
 
         ranked = self._rerank(rows, cleaned_query, search_tokens)
-        top_candidates = [r for r in ranked if r["score"] >= min_similarity_threshold][:top_k]
+        top_score = ranked[0]["score"] if ranked else 0.0
+        effective_floor = max(min_similarity_threshold, top_score * 0.65) if top_score >= 0.80 else min_similarity_threshold
+        has_active_policy = any(r.get("policy_status") == "active" and r["score"] >= effective_floor for r in ranked)
+        top_candidates = [
+            r for r in ranked
+            if r["score"] >= effective_floor and not (has_active_policy and r.get("policy_status") == "superseded")
+        ][:top_k]
+        top_candidates = self._ensure_multi_intent_coverage(
+            cleaned_query, ranked, top_candidates, top_k, min_similarity_threshold, has_active_policy
+        )
 
         if not top_candidates:
             return RetrievalResult(
@@ -231,12 +240,73 @@ class HybridRetriever:
             if r.source_type in ("policy", "faq", "catalog"):
                 base_score += 0.05
 
+            meta = getattr(r, "metadata_info", None) or {}
+            policy_status = meta.get("policy_status") if isinstance(meta, dict) else None
+            if policy_status == "superseded":
+                base_score *= 0.35
+            elif policy_status == "active":
+                base_score += 0.08
+
             boosted.append({
                 "chunk_id": r.chunk_id, "document_id": r.document_id,
                 "project_id": r.project_id, "chunk_index": r.chunk_index,
                 "content": r.content, "title": r.title,
-                "source_type": r.source_type, "score": base_score
+                "source_type": r.source_type, "score": base_score,
+                "policy_status": policy_status,
             })
 
         boosted.sort(key=lambda x: (-x["score"], str(x["chunk_id"])))
         return boosted
+
+    @staticmethod
+    def _ensure_multi_intent_coverage(
+        query: str,
+        ranked: List[Dict[str, Any]],
+        top_candidates: List[Dict[str, Any]],
+        top_k: int,
+        min_similarity_threshold: float,
+        has_active_policy: bool,
+    ) -> List[Dict[str, Any]]:
+        """Bounded multi-intent promotion: ensures each distinct policy intent in a multi-intent query has coverage."""
+        q_low = query.lower()
+        intent_specs = {
+            "shipping": (("shipping", "delivery", "شحن", "توصيل"), ("shipping", "delivery", "شحن", "توصيل")),
+            "payment": (("pay", "cod", "cash on delivery", "visa", "instapay", "دفع", "كاش"), ("payment", "cod", "cash on delivery", "instapay", "الدفع")),
+            "warranty": (("warranty", "ضمان", "كفالة"), ("warranty", "ضمان", "كفالة")),
+            "return": (("return", "refund", "استرجاع", "استرداد"), ("return", "refund", "استرجاع", "استرداد")),
+        }
+        active_intents = [
+            name for name, (q_terms, _) in intent_specs.items()
+            if any(t in q_low for t in q_terms)
+        ]
+        if len(active_intents) < 2:
+            return top_candidates
+
+        result = list(top_candidates)
+        seen_docs = {c["document_id"] for c in result}
+        max_budget = min(top_k + 1, 6)
+
+        for intent in active_intents:
+            if len(result) >= max_budget:
+                break
+            _, doc_terms = intent_specs[intent]
+            already_covered = any(
+                any(dt in f"{c.get('title', '')} {c.get('content', '')}".lower() for dt in doc_terms)
+                for c in result
+            )
+            if already_covered:
+                continue
+            for cand in ranked:
+                if cand["document_id"] in seen_docs:
+                    continue
+                if cand["score"] < min_similarity_threshold:
+                    continue
+                if has_active_policy and cand.get("policy_status") == "superseded":
+                    continue
+                c_text = f"{cand.get('title', '')} {cand.get('content', '')}".lower()
+                if any(dt in c_text for dt in doc_terms):
+                    result.append(cand)
+                    seen_docs.add(cand["document_id"])
+                    break
+
+        return result

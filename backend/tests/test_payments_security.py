@@ -4,6 +4,7 @@ from datetime import datetime
 from sqlalchemy import text
 from app.core.database import AsyncSessionLocal
 from app.core.context import TenantContext
+from tests.db_test_config import set_tenant_seed_context
 from app.services.payment_service import PaymentService
 
 pytestmark = pytest.mark.asyncio
@@ -19,24 +20,18 @@ async def test_payment_cross_tenant_read_and_mutation():
         proj_a_id = uuid4()
         proj_b_id = uuid4()
         
-        # Create user 1 and user 2
+        # Create tenant A
+        await set_tenant_seed_context(db, user_id=user1, project_id=proj_a_id)
         u1 = User(id=user1, email=f"{user1}@example.com", password_hash="hash")
-        u2 = User(id=user2, email=f"{user2}@example.com", password_hash="hash")
-        db.add_all([u1, u2])
-        await db.flush()
-        
-        # Create projects
         p1 = Project(id=proj_a_id, name="Project A", owner_id=user1, project_code=str(uuid4())[:8])
-        p2 = Project(id=proj_b_id, name="Project B", owner_id=user2, project_code=str(uuid4())[:8])
-        db.add_all([p1, p2])
+        cust_a = CustomerProfile(id=uuid4(), project_id=proj_a_id, name="Cust A", customer_id="ext1")
+        db.add(u1)
+        await db.flush()
+        db.add(p1)
+        await db.flush()
+        db.add(cust_a)
         await db.flush()
 
-        # Create customers
-        cust_a = CustomerProfile(id=uuid4(), project_id=proj_a_id, name="Cust A", customer_id="ext1")
-        cust_b = CustomerProfile(id=uuid4(), project_id=proj_b_id, name="Cust B", customer_id="ext2")
-        db.add_all([cust_a, cust_b])
-        await db.flush()
-        
         # Create an invoice in Project A
         inv_a = Invoice(
             id=uuid4(),
@@ -49,6 +44,18 @@ async def test_payment_cross_tenant_read_and_mutation():
             status="draft"
         )
         db.add(inv_a)
+        await db.flush()
+
+        # Create tenant B
+        await set_tenant_seed_context(db, user_id=user2, project_id=proj_b_id)
+        u2 = User(id=user2, email=f"{user2}@example.com", password_hash="hash")
+        p2 = Project(id=proj_b_id, name="Project B", owner_id=user2, project_code=str(uuid4())[:8])
+        cust_b = CustomerProfile(id=uuid4(), project_id=proj_b_id, name="Cust B", customer_id="ext2")
+        db.add(u2)
+        await db.flush()
+        db.add(p2)
+        await db.flush()
+        db.add(cust_b)
         await db.flush()
 
         # Context for User 2 / Project B

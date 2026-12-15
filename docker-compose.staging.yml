@@ -1,0 +1,113 @@
+version: '3.8'
+
+# Reproducible Staging Docker Compose for Automio (Isolated from Production)
+# Targets Pilot Supabase (cigkoowywstooxwonvdk) via backend/.env.pilot and whatsapp-gateway/.env.
+
+networks:
+  automio-staging-network:
+    driver: bridge
+
+volumes:
+  staging_redis_data:
+  staging_celerybeat_data:
+  staging_gateway_sessions:
+
+services:
+  redis:
+    image: redis:7-alpine
+    container_name: automio-staging-redis
+    restart: unless-stopped
+    env_file:
+      - ./backend/.env.pilot
+    command: >
+      sh -c 'redis-server /usr/local/etc/redis/redis.conf --requirepass "$$REDIS_PASSWORD"'
+    volumes:
+      - ./redis/redis.conf:/usr/local/etc/redis/redis.conf:ro
+      - staging_redis_data:/data
+    networks:
+      - automio-staging-network
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  whatsapp-gateway:
+    build:
+      context: ./whatsapp-gateway
+      dockerfile: Dockerfile
+    container_name: automio-staging-wa-gateway
+    restart: unless-stopped
+    env_file:
+      - ./whatsapp-gateway/.env
+    volumes:
+      - staging_gateway_sessions:/app/sessions
+    networks:
+      - automio-staging-network
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://127.0.0.1:3000/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+      target: production
+    container_name: automio-staging-backend
+    restart: unless-stopped
+    env_file:
+      - ./backend/.env.pilot
+    depends_on:
+      redis:
+        condition: service_healthy
+      whatsapp-gateway:
+        condition: service_started
+    networks:
+      - automio-staging-network
+    command: python -m uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 1
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://127.0.0.1:8000/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+
+  celery-worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+      target: production
+    container_name: automio-staging-celery-worker
+    restart: unless-stopped
+    env_file:
+      - ./backend/.env.pilot
+    depends_on:
+      redis:
+        condition: service_healthy
+      backend:
+        condition: service_started
+    networks:
+      - automio-staging-network
+    command: celery -A app.workers.celery_app worker --loglevel=info --concurrency=1
+
+  # Single authoritative Celery Beat scheduler instance (do not scale > 1)
+  celery-beat:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+      target: production
+    container_name: automio-staging-celery-beat
+    restart: unless-stopped
+    env_file:
+      - ./backend/.env.pilot
+    volumes:
+      - staging_celerybeat_data:/tmp
+    depends_on:
+      redis:
+        condition: service_healthy
+      backend:
+        condition: service_started
+    networks:
+      - automio-staging-network
+    command: celery -A app.workers.celery_app beat --loglevel=info --schedule=/tmp/celerybeat-schedule

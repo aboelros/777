@@ -116,7 +116,6 @@ def test_broker_failure_after_commit_leaves_outbox_recoverable_by_poller():
 
 def test_auto_respond_uses_dispatching_status_never_queued():
     """auto_respond_to_customer sets anchor Message status='dispatching' (never 'queued')."""
-    from app.domains.ai.orchestrator import AIOrchestrator
     from app.workers.tasks.ai_tasks import auto_respond_to_customer
 
     pid, cid = uuid4(), uuid4()
@@ -139,7 +138,7 @@ def test_auto_respond_uses_dispatching_status_never_queued():
          patch("app.domains.ai.rag.evidence_gate.EvidenceSufficiencyGate.verify_post_generation", side_effect=lambda m, *a, **kw: m), \
          patch("app.domains.ai.conversation.service_control.ConversationControlService.validate_and_consume_token", AsyncMock(return_value=(True, "ok"))), \
          patch("app.domains.ai.dispatch.repository.DispatchIntentRepository.mark_invoking", AsyncMock(return_value=True)), \
-         patch.object(AIOrchestrator, "_send_message", AsyncMock(return_value={"status": "success"})):
+          patch("app.domains.ai.service_live_runtime.CanonicalAIRuntime._send_message", AsyncMock(return_value={"status": "success"})):
         res = auto_respond_to_customer(str(cid), str(pid), {"message": "hi", "channel": "whatsapp"})
 
     assert res == {"status": "success"}

@@ -8,15 +8,17 @@ class CommercialClaimVerifier:
 
     FOREIGN_DESTINATIONS = [
         "دبي", "الامارات", "إمارات", "الرياض", "السعودية", "سعودية", "جدة",
-        "الخليج", "الكويت", "قطر", "البحرين", "عمان", "امريكا", "أوروبا", "دوليا"
+        "الخليج", "الكويت", "قطر", "البحرين", "عمان", "امريكا", "أوروبا", "دوليا",
+        "dubai", "uae", "emirates", "riyadh", "saudi", "jeddah", "kuwait", "qatar",
+        "bahrain", "oman", "europe", "usa", "international",
     ]
 
     PATTERNS = {
-        "free_shipping": r"(?:شحن|توصيل)\s+مجاني",
-        "express_same_day": r"(?:نفس\s+اليوم|خلال\s+ساعتين|توصيل\s+سريع\s+فوري)",
-        "lifetime_warranty": r"ضمان\s+(?:مدى\s+الحياة|دائم|مفتوح|شامل\s+للابد)",
-        "tailoring": r"(?:تفصيل|تعديل\s+مقاس|خياطة\s+خاصة)",
-        "extended_return": r"(?:استرجاع|استبدال)\s+(?:خلال\s+شهرين|خلال\s+سنة|بعد\s+14\s+يوم)"
+        "free_shipping": r"(?:(?:شحن|توصيل)\s+مجاني|\bfree\s+(?:standard\s+|express\s+)?shipping\b)",
+        "express_same_day": r"(?:(?:نفس\s+اليوم|خلال\s+ساعتين|توصيل\s+سريع\s+فوري)|\bsame[- ]day\s+delivery\b)",
+        "lifetime_warranty": r"(?:ضمان\s+(?:مدى\s+الحياة|دائم|مفتوح|شامل\s+للابد)|\blifetime\s+warranty\b)",
+        "tailoring": r"(?:(?:تفصيل|تعديل\s+مقاس|خياطة\s+خاصة)|\bcustom\s+tailoring\b)",
+        "extended_return": r"(?:(?:استرجاع|استبدال)\s+(?:خلال\s+شهرين|خلال\s+سنة|بعد\s+14\s+يوم)|\breturn\s+(?:within\s+(?:60\s+days|1\s+year)|after\s+14\s+days)\b)",
     }
 
     @classmethod
@@ -25,15 +27,19 @@ class CommercialClaimVerifier:
         claims = []
         if not text:
             return claims
+        t_low = text.lower()
 
         # Foreign shipping claims
         for dest in cls.FOREIGN_DESTINATIONS:
-            if dest in text and any(w in text for w in ["شحن", "توصيل", "نشحن", "نصل", "نوفر", "شاحنين"]):
+            if dest in t_low and (
+                any(w in t_low for w in ["شحن", "توصيل", "نشحن", "نصل", "نوفر", "شاحنين"])
+                or any(w in t_low for w in ["ship", "shipping", "deliver", "delivery"])
+            ):
                 claims.append({"type": "foreign_shipping", "entity": dest, "raw": dest})
 
         # Specific pattern claims
         for claim_type, pat in cls.PATTERNS.items():
-            match = re.search(pat, text)
+            match = re.search(pat, t_low)
             if match:
                 claims.append({"type": claim_type, "entity": match.group(0), "raw": match.group(0)})
 
@@ -44,20 +50,25 @@ class CommercialClaimVerifier:
         """Check if a claim is explicitly supported by candidate chunks text."""
         if not chunks_text:
             return False
+        c_low = chunks_text.lower()
 
         c_type = claim["type"]
         if c_type == "foreign_shipping":
-            return claim["entity"] in chunks_text and "شحن دولي" in chunks_text
+            return claim["entity"] in c_low and ("شحن دولي" in c_low or "international shipping" in c_low)
         if c_type == "free_shipping":
-            return any(w in chunks_text for w in ["شحن مجاني", "توصيل مجاني"])
+            return any(w in c_low for w in ["شحن مجاني", "توصيل مجاني", "free shipping", "free express shipping", "free standard shipping", "free when"])
         if c_type == "express_same_day":
-            return "نفس اليوم" in chunks_text and not ("غير متاح" in chunks_text or "لا يتوفر" in chunks_text)
+            return ("نفس اليوم" in c_low or "same day" in c_low or "same-day" in c_low) and not any(
+                neg in c_low for neg in ["غير متاح", "لا يتوفر", "not available", "unavailable"]
+            )
         if c_type == "lifetime_warranty":
-            return "مدى الحياة" in chunks_text
+            return "مدى الحياة" in c_low or "lifetime warranty" in c_low
         if c_type == "tailoring":
-            return "خدمة تفصيل" in chunks_text and not ("لا نوفر" in chunks_text or "لا تتوفر" in chunks_text)
+            return ("خدمة تفصيل" in c_low or "custom tailoring" in c_low) and not any(
+                neg in c_low for neg in ["لا نوفر", "لا تتوفر", "not offered", "unavailable"]
+            )
         if c_type == "extended_return":
-            return claim["entity"] in chunks_text
+            return claim["entity"] in c_low
 
         return False
 

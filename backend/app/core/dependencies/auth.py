@@ -3,6 +3,7 @@ from uuid import UUID
 from fastapi import Depends, HTTPException, status, Path
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
+from sqlalchemy.orm import load_only
 
 from app.core.database import get_db
 from app.core.security import get_current_user_id
@@ -57,6 +58,7 @@ async def get_developer_app(
     """
     Validates a DeveloperApp API Key.
     Used for Machine-to-Machine third-party API integration.
+    Only loads non-sensitive metadata, never fetching api_secret into memory.
     """
     if not api_key:
         raise HTTPException(

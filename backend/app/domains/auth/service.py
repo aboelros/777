@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Optional, Tuple
 from uuid import UUID
 from fastapi import HTTPException, status
@@ -68,7 +68,8 @@ class AuthService:
             )
             
             refresh_token = create_refresh_token()
-            expires_at = datetime.utcnow() + timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS)
+            now_utc = datetime.now(timezone.utc)
+            expires_at = now_utc + timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS)
             
             db_token = RefreshToken(
                 token=refresh_token,
@@ -78,7 +79,7 @@ class AuthService:
             token_repo.add(db_token)
             
             # Update last login
-            user.last_login = datetime.utcnow()
+            user.last_login = now_utc
             await uow.commit()
             
             return user, access_token, refresh_token
@@ -90,7 +91,10 @@ class AuthService:
             
             db_token = await token_repo.get_by_token(refresh_token)
             
-            if not db_token or db_token.is_revoked or db_token.expires_at < datetime.utcnow():
+            now_utc = datetime.now(timezone.utc)
+            token_exp = db_token.expires_at if (db_token and db_token.expires_at and db_token.expires_at.tzinfo) else (db_token.expires_at.replace(tzinfo=timezone.utc) if db_token and db_token.expires_at else None)
+            is_revoked = getattr(db_token, "is_revoked", False)
+            if not db_token or is_revoked or (token_exp and token_exp < now_utc):
                 if db_token:
                     await token_repo.delete_by_token(refresh_token)
                     await uow.commit()
@@ -116,7 +120,7 @@ class AuthService:
             )
             
             new_refresh_token = create_refresh_token()
-            expires_at = datetime.utcnow() + timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS)
+            expires_at = now_utc + timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS)
             
             new_db_token = RefreshToken(
                 token=new_refresh_token,

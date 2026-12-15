@@ -2,38 +2,28 @@
 
 const { Pool } = require('pg');
 const pino = require('pino');
+const {
+    validateGatewayDatabaseUrl,
+    sanitizeConnectionString,
+    PRIMARY_CONFIG_VAR,
+    GatewayConfigError,
+    GatewaySecurityError
+} = require('./config');
 
 const logger = pino({ level: process.env.LOG_LEVEL || 'info' });
 
 let poolInstance = null;
 
-function sanitizeUrl(rawUrl) {
-    if (!rawUrl) return null;
-    let url = String(rawUrl).trim();
-    if (url.startsWith('postgresql+asyncpg://')) {
-        url = url.replace('postgresql+asyncpg://', 'postgresql://');
-    } else if (url.startsWith('postgres+asyncpg://')) {
-        url = url.replace('postgres+asyncpg://', 'postgresql://');
-    }
-    return url;
-}
-
 function resolveConnectionString() {
-    return (
-        sanitizeUrl(process.env.DATABASE_URL) ||
-        sanitizeUrl(process.env.SUPABASE_DATABASE_URL) ||
-        sanitizeUrl(process.env.APP_DATABASE_URL) ||
-        sanitizeUrl('postgresql://postgres.ccejhzadokkjssjiwmxt:n01012012Noran@aws-1-eu-north-1.pooler.supabase.com:5432/postgres')
-    );
+    return validateGatewayDatabaseUrl();
 }
 
 function getPool() {
     if (poolInstance) return poolInstance;
 
     const connectionString = resolveConnectionString();
-    if (!connectionString) {
-        throw new Error('DATABASE_URL or SUPABASE_DATABASE_URL is required for gateway persistence');
-    }
+    const sanitized = sanitizeConnectionString(connectionString);
+    logger.info({ target: sanitized }, 'Initializing WhatsApp Gateway PostgreSQL pool');
 
     const isRemote = !connectionString.includes('localhost') && !connectionString.includes('127.0.0.1');
 
@@ -78,7 +68,7 @@ async function healthCheck() {
     try {
         const res = await query('SELECT 1 as healthy');
         return res.rows[0]?.healthy === 1;
-    } catch (err) {
+    } catch {
         return false;
     }
 }
@@ -91,10 +81,26 @@ async function closePool() {
     }
 }
 
+function resetPool() {
+    if (poolInstance) {
+        try {
+            poolInstance.end();
+        } catch {
+            // Ignore end error during test reset
+        }
+        poolInstance = null;
+    }
+}
+
 module.exports = {
     getPool,
     query,
     getClient,
     healthCheck,
-    closePool
+    closePool,
+    resetPool,
+    resolveConnectionString,
+    PRIMARY_CONFIG_VAR,
+    GatewayConfigError,
+    GatewaySecurityError
 };

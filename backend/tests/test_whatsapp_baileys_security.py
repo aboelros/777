@@ -34,6 +34,7 @@ async def test_tenant_isolation_on_session_access():
     # Case 1: Querying with mismatched project_id returns None from DB -> 404
     mock_result = MagicMock()
     mock_result.scalar_one_or_none.return_value = None
+    mock_result.scalars.return_value.first.return_value = None
     mock_db.execute.return_value = mock_result
 
     with pytest.raises(HTTPException) as exc_info:

@@ -13,6 +13,7 @@ from httpx import AsyncClient, ASGITransport
 from app.main import app
 from app.core.database import AsyncSessionLocal
 from app.core.context import TenantContext
+from tests.db_test_config import set_tenant_seed_context
 from app.domains.projects.models import Project
 from app.domains.auth.models import User
 from app.domains.billing.models import Invoice, PaymentLink
@@ -24,16 +25,20 @@ from app.services.stripe_service import StripePaymentProvider
 async def test_stripe_fallback_when_unconfigured():
     """Verify that payment link generation safely falls back to mock URL when STRIPE_SECRET_KEY is unset."""
     async with AsyncSessionLocal() as session:
+        user_id = uuid4()
+        project_id = uuid4()
+        await set_tenant_seed_context(session, user_id=user_id, project_id=project_id)
         user = User(
-            id=uuid4(),
+            id=user_id,
             email=f"stripetest_{uuid4().hex[:8]}@example.com",
             password_hash="pw",
             name="Stripe Tester",
             is_active=True,
         )
         session.add(user)
+        await session.flush()
         project = Project(
-            id=uuid4(),
+            id=project_id,
             owner_id=user.id,
             name="Stripe Fallback Project",
             project_code=f"PRJ-{uuid4().hex[:8]}",
@@ -41,6 +46,7 @@ async def test_stripe_fallback_when_unconfigured():
         session.add(project)
         await session.commit()
 
+        await set_tenant_seed_context(session, user_id=user.id, project_id=project.id)
         context = TenantContext(user_id=user.id, project_id=project.id, roles=["owner"])
         service = PaymentService(session, context)
 
@@ -58,16 +64,20 @@ async def test_stripe_fallback_when_unconfigured():
 async def test_stripe_checkout_session_live_path_mocked():
     """Verify that when configured, Stripe SDK creates checkout session and records session ID."""
     async with AsyncSessionLocal() as session:
+        user_id = uuid4()
+        project_id = uuid4()
+        await set_tenant_seed_context(session, user_id=user_id, project_id=project_id)
         user = User(
-            id=uuid4(),
+            id=user_id,
             email=f"stripelive_{uuid4().hex[:8]}@example.com",
             password_hash="pw",
             name="Stripe Live Tester",
             is_active=True,
         )
         session.add(user)
+        await session.flush()
         project = Project(
-            id=uuid4(),
+            id=project_id,
             owner_id=user.id,
             name="Stripe Live Project",
             project_code=f"PRJ-{uuid4().hex[:8]}",
@@ -75,6 +85,7 @@ async def test_stripe_checkout_session_live_path_mocked():
         session.add(project)
         await session.commit()
 
+        await set_tenant_seed_context(session, user_id=user.id, project_id=project.id)
         context = TenantContext(user_id=user.id, project_id=project.id, roles=["owner"])
         service = PaymentService(session, context)
 
@@ -112,16 +123,20 @@ async def test_stripe_webhook_invalid_signature_rejected():
 async def test_stripe_webhook_checkout_completed_reconciliation():
     """Verify that checkout.session.completed webhook marks PaymentLink and Invoice as paid."""
     async with AsyncSessionLocal() as session:
+        user_id = uuid4()
+        project_id = uuid4()
+        await set_tenant_seed_context(session, user_id=user_id, project_id=project_id)
         user = User(
-            id=uuid4(),
+            id=user_id,
             email=f"stripe_reconcile_{uuid4().hex[:8]}@example.com",
             password_hash="pw",
             name="Reconcile User",
             is_active=True,
         )
         session.add(user)
+        await session.flush()
         project = Project(
-            id=uuid4(),
+            id=project_id,
             owner_id=user.id,
             name="Reconcile Project",
             project_code=f"PRJ-{uuid4().hex[:8]}",
@@ -185,6 +200,7 @@ async def test_stripe_webhook_checkout_completed_reconciliation():
                 assert data.get("status") == "reconciled"
 
         # Verify DB updates
+        await set_tenant_seed_context(session, project_id=project.id)
         await session.refresh(link)
         await session.refresh(invoice)
         assert link.status == "paid"

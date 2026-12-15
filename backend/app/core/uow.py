@@ -20,7 +20,10 @@ class UnitOfWork:
     async def __aexit__(self, exc_type, exc_val, exc_tb):
         try:
             if exc_type is not None:
-                await self.rollback()
+                try:
+                    await self.rollback()
+                except Exception as rb_err:
+                    logger.error(f"Error during rollback on exception exit: {rb_err}")
         finally:
             pass # Let get_db handle closing
 

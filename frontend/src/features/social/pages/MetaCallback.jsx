@@ -1,3 +1,6 @@
+import { useQueryClient } from '@tanstack/react-query';
+import { useTranslation } from '@/lib/translations';
+import { connectionError, refreshSlots, capacityText, notifyVerification } from '@/features/integrations/slotFeedback';
 import { useEffect, useState, useRef } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Facebook, Instagram, MessageCircle, AlertCircle } from 'lucide-react';
@@ -6,6 +9,8 @@ import api from '@/services/api';
 import { useProjectStore } from '@/store/projectStore';
 import GlassCard from '@/components/ui/GlassCard';
 import Button from '@/components/ui/Button';
+import { useChannelAccess } from '@/features/integrations/useChannelCapabilities';
+import { metaChoices } from '../metaChoices';
 import MetaAccountList from '../components/MetaAccountList';
 
 export default function MetaCallback() {
@@ -19,7 +24,16 @@ export default function MetaCallback() {
   const [accessToken, setAccessToken] = useState(null);
   const [selectedAccount, setSelectedAccount] = useState(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [activeTab, setActiveTab] = useState('facebook');
+  const { t } = useTranslation();
+  const client = useQueryClient();
+  const { connectable: channels, capacity, loading } = useChannelAccess(currentProject?.id);
+  const [authorized, setAuthorized] = useState([]);
+  const [exchangeProject, setExchangeProject] = useState(null);
+  const [tab, setTab] = useState(null);
+  const { available, activeTab, displayedAccounts } = metaChoices(
+    channels, authorized, accounts, whatsappAccounts, tab
+  );
+  const selectionValid = selectedAccount && tab === activeTab && displayedAccounts.includes(selectedAccount);
 
   const exchangeAttempted = useRef(false);
 
@@ -28,7 +42,7 @@ export default function MetaCallback() {
     const error = searchParams.get('error');
     const state = searchParams.get('state');
 
-    if (error) {
+    if (error || !code || !state) {
       setStatus('error');
       toast.error('Meta authorization cancelled');
       return;
@@ -47,10 +61,12 @@ export default function MetaCallback() {
         currentProject.id,
         code,
         redirectUri,
-        'facebook',
+        'meta',
         state
       );
 
+      setExchangeProject(currentProject.id);
+      setAuthorized(response.enabled_channels || []);
       setAccessToken(response.access_token);
       setAccounts(response.accounts || []);
       setWhatsappAccounts(response.whatsapp_accounts || []);
@@ -71,7 +87,7 @@ export default function MetaCallback() {
   };
 
   const handleConnect = async () => {
-    if (!selectedAccount || !accessToken) return;
+    if (!selectionValid || !accessToken || exchangeProject !== currentProject?.id) return;
     setIsSubmitting(true);
     try {
       let config = {};
@@ -103,27 +119,22 @@ export default function MetaCallback() {
         };
       }
 
-      await api.integrations.create(currentProject.id, {
+      const result = await api.integrations.create(currentProject.id, {
         provider: activeTab,
         config: config,
       });
 
-      toast.success('Channel successfully integrated!');
+      refreshSlots(client, currentProject.id);
+      notifyVerification(toast, t, result);
       navigate('/integrations');
     } catch (error) {
-      toast.error(error.message || 'Failed to finalize connection');
+      refreshSlots(client, currentProject.id);
+      toast.error(connectionError(t, error));
       setIsSubmitting(false);
     }
   };
 
-  const displayedAccounts =
-    activeTab === 'facebook'
-      ? accounts
-      : activeTab === 'instagram'
-      ? accounts.filter((acc) => acc.instagram_business_account)
-      : whatsappAccounts;
-
-  if (status === 'processing') {
+  if (status === 'processing' || (status === 'selecting' && loading)) {
     return (
       <div className="min-h-screen flex items-center justify-center p-6">
         <div className="text-center space-y-3">
@@ -135,7 +146,8 @@ export default function MetaCallback() {
     );
   }
 
-  if (status === 'error') {
+  const noEligibleAsset = exchangeProject !== currentProject?.id || !activeTab;
+  if (status === 'error' || noEligibleAsset) {
     return (
       <div className="min-h-screen flex items-center justify-center p-6">
         <GlassCard className="p-8 max-w-md w-full text-center space-y-4 border border-border">
@@ -143,7 +155,10 @@ export default function MetaCallback() {
             <AlertCircle className="w-7 h-7" />
           </div>
           <h2 className="text-xl font-bold text-text-primary">Connection Failed</h2>
-          <p className="text-xs text-text-secondary">Could not complete Meta asset authorization.</p>
+          <p className="text-xs text-text-secondary">{
+            status === 'error' ? 'Could not complete Meta asset authorization.'
+              : (capacity?.reason && capacityText(t, capacity)) || 'No eligible Meta accounts for this project. Check channel permissions and linked assets.'
+          }</p>
           <Button onClick={() => navigate('/integrations')} variant="secondary" className="w-full">
             Back to Integrations
           </Button>
@@ -166,10 +181,10 @@ export default function MetaCallback() {
             { id: 'facebook', label: 'Facebook', icon: Facebook },
             { id: 'instagram', label: 'Instagram', icon: Instagram },
             { id: 'whatsapp', label: 'WhatsApp', icon: MessageCircle },
-          ].map((tab) => (
+          ].filter((tab) => available.includes(tab.id)).map((tab) => (
             <button
               key={tab.id}
-              onClick={() => { setActiveTab(tab.id); setSelectedAccount(null); }}
+              onClick={() => { setTab(tab.id); setSelectedAccount(null); }}
               className={`flex-1 py-2 px-3 rounded-lg text-xs font-semibold transition-all flex items-center justify-center gap-2 ${
                 activeTab === tab.id ? 'bg-brand-primary text-white shadow-sm' : 'text-text-muted hover:text-text-primary'
               }`}
@@ -183,8 +198,8 @@ export default function MetaCallback() {
         <MetaAccountList
           activeTab={activeTab}
           displayedAccounts={displayedAccounts}
-          selectedAccount={selectedAccount}
-          onSelectAccount={setSelectedAccount}
+          selectedAccount={selectionValid ? selectedAccount : null}
+          onSelectAccount={(account) => { setTab(activeTab); setSelectedAccount(account); }}
         />
 
         <div className="flex gap-3 pt-4 border-t border-border">
@@ -193,7 +208,7 @@ export default function MetaCallback() {
           </Button>
           <Button
             onClick={handleConnect}
-            disabled={!selectedAccount || isSubmitting}
+            disabled={!selectionValid || isSubmitting}
             variant="primary"
             className="flex-1"
             isLoading={isSubmitting}

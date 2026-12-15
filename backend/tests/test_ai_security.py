@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from fastapi import HTTPException
 
 from app.core.database import AsyncSessionLocal
+from tests.db_test_config import set_tenant_seed_context
 from app.core.context import TenantContext
 from app.core.uow import UnitOfWork
 from app.db.models import User, Project
@@ -39,13 +40,19 @@ def run_celery_task_sync(task_func, *args, **kwargs):
 async def setup_test_ai_environment():
     async with AsyncSessionLocal() as db:
         user_a = User(id=uuid4(), email=f"user_a_{uuid4()}@example.com", password_hash="hash")
-        user_b = User(id=uuid4(), email=f"user_b_{uuid4()}@example.com", password_hash="hash")
-        db.add_all([user_a, user_b])
+        proj_a = Project(id=uuid4(), name="Project A", owner_id=user_a.id, project_code=str(uuid4())[:8])
+        await set_tenant_seed_context(db, user_id=user_a.id, project_id=proj_a.id)
+        db.add(user_a)
+        await db.flush()
+        db.add(proj_a)
         await db.flush()
 
-        proj_a = Project(id=uuid4(), name="Project A", owner_id=user_a.id, project_code=str(uuid4())[:8])
+        user_b = User(id=uuid4(), email=f"user_b_{uuid4()}@example.com", password_hash="hash")
         proj_b = Project(id=uuid4(), name="Project B", owner_id=user_b.id, project_code=str(uuid4())[:8])
-        db.add_all([proj_a, proj_b])
+        await set_tenant_seed_context(db, user_id=user_b.id, project_id=proj_b.id)
+        db.add(user_b)
+        await db.flush()
+        db.add(proj_b)
         await db.flush()
 
         inst_b = BotInstruction(id=uuid4(), project_id=proj_b.id, title="Test Inst B", instruction="Secret B", category="general", is_active=True)

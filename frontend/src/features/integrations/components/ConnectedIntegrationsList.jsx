@@ -1,4 +1,5 @@
 import React from 'react';
+import { useTranslation } from '@/lib/translations';
 import { motion } from 'framer-motion';
 import { 
   Trash2, 
@@ -14,12 +15,14 @@ import Button from '../../../components/ui/Button';
 
 export default function ConnectedIntegrationsList({
   integrations = [],
+  channels = [],
   onDelete,
   onSync,
   isDeleting = false,
   isSyncing = false,
   onManage
 }) {
+  const { t } = useTranslation();
   const list = Array.isArray(integrations) ? integrations : (integrations?.data || []);
 
   const getStatusBadge = (status) => {
@@ -110,7 +113,9 @@ export default function ConnectedIntegrationsList({
                         {item.provider}
                       </span>
                     </div>
-                    {getStatusBadge(item.status)}
+                    {channels.includes(item.provider) || item.status === 'disconnected'
+                      ? getStatusBadge(item.status)
+                      : <span className="text-xs text-slate-400">{t('integrations.unavailable')}</span>}
                   </div>
 
                   <div className="text-xs text-slate-400 space-y-1 mb-4">
@@ -126,7 +131,7 @@ export default function ConnectedIntegrationsList({
                 </div>
 
                 <div className="flex items-center gap-2 pt-3 border-t border-white/5">
-                  {item.status === 'connected' && onSync && (
+                  {channels.includes(item.provider) && item.status === 'connected' && onSync && (
                     <Button
                       onClick={() => onSync(item.id)}
                       disabled={isSyncing}
@@ -141,7 +146,7 @@ export default function ConnectedIntegrationsList({
 
                   <Button
                     onClick={() => onDelete(item.id)}
-                    disabled={isDeleting}
+                    disabled={isDeleting || item.status === 'disconnected'}
                     variant="danger"
                     size="sm"
                     className="flex-1 font-medium"

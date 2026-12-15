@@ -12,7 +12,8 @@ pytestmark = pytest.mark.asyncio
 async def test_meta_webhook_challenge_success():
     """Verify Meta hub.challenge verification passes with correct token."""
     test_token = "valid_verify_token_123"
-    with patch.object(settings, "WHATSAPP_VERIFY_TOKEN", test_token):
+    with patch.object(settings, "WHATSAPP_VERIFY_TOKEN", test_token), \
+         patch.object(settings, "META_VERIFY_TOKEN", test_token):
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             response = await client.get(
                 "/api/v1/webhooks/inbound",
@@ -27,7 +28,8 @@ async def test_meta_webhook_challenge_success():
 
 async def test_meta_webhook_challenge_wrong_token():
     """Verify Meta challenge fails with 403 on invalid verify token."""
-    with patch.object(settings, "WHATSAPP_VERIFY_TOKEN", "secret_token"):
+    with patch.object(settings, "WHATSAPP_VERIFY_TOKEN", "secret_token"), \
+         patch.object(settings, "META_VERIFY_TOKEN", "secret_token"):
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             response = await client.get(
                 "/api/v1/webhooks/inbound",
@@ -42,7 +44,8 @@ async def test_meta_webhook_challenge_wrong_token():
 
 async def test_meta_webhook_challenge_missing_token():
     """Verify Meta challenge fails with 403 when verify token is omitted."""
-    with patch.object(settings, "WHATSAPP_VERIFY_TOKEN", "secret_token"):
+    with patch.object(settings, "WHATSAPP_VERIFY_TOKEN", "secret_token"), \
+         patch.object(settings, "META_VERIFY_TOKEN", "secret_token"):
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             response = await client.get(
                 "/api/v1/webhooks/inbound",

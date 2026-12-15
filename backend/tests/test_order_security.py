@@ -4,6 +4,7 @@ from datetime import datetime
 from sqlalchemy import text
 from app.core.database import AsyncSessionLocal
 from app.core.context import TenantContext
+from tests.db_test_config import set_tenant_seed_context
 from app.domains.orders.repository import OrderRepository
 from app.services.order_manager_service import OrderManagerService
 from app.domains.orders.models import OrderStatus
@@ -20,16 +21,22 @@ async def test_order_cross_tenant_read_and_mutation():
         proj_a_id = uuid4()
         proj_b_id = uuid4()
         
-        # Create user 1 and user 2
+        # Create user 1 and project A
+        await set_tenant_seed_context(db, user_id=user1, project_id=proj_a_id)
         u1 = User(id=user1, email=f"{user1}@example.com", password_hash="hash")
-        u2 = User(id=user2, email=f"{user2}@example.com", password_hash="hash")
-        db.add_all([u1, u2])
-        await db.flush()
-        
-        # Create projects
         p1 = Project(id=proj_a_id, name="A", owner_id=user1, project_code=str(uuid4())[:8])
+        db.add(u1)
+        await db.flush()
+        db.add(p1)
+        await db.flush()
+
+        # Create user 2, project B, and order
+        await set_tenant_seed_context(db, user_id=user2, project_id=proj_b_id)
+        u2 = User(id=user2, email=f"{user2}@example.com", password_hash="hash")
         p2 = Project(id=proj_b_id, name="B", owner_id=user2, project_code=str(uuid4())[:8])
-        db.add_all([p1, p2])
+        db.add(u2)
+        await db.flush()
+        db.add(p2)
         await db.flush()
         
         # Create order

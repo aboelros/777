@@ -2,6 +2,12 @@
 HTTP client for WhatsApp Baileys Gateway microservice.
 """
 
+import base64
+from dataclasses import dataclass
+from enum import Enum
+import hashlib
+import hmac
+import json
 import os
 import time
 from typing import Dict, Any, Optional, Tuple
@@ -53,7 +59,62 @@ class WhatsAppGatewayError(Exception):
     pass
 
 
+class GatewayDispatchStatus(str, Enum):
+    """Explicit typed outcomes for Gateway dispatch-status lookups."""
+    FOUND_SENT = "found_sent"
+    FOUND_IN_PROGRESS = "found_in_progress"
+    FOUND_UNCERTAIN = "found_uncertain"
+    FOUND_FAILED = "found_failed"
+    CONFIRMED_NOT_FOUND = "confirmed_not_found"
+    GATEWAY_UNAVAILABLE = "gateway_unavailable"
+    GATEWAY_ERROR = "gateway_error"
+    INVALID_RESPONSE = "invalid_response"
+
+
+@dataclass(frozen=True)
+class GatewayDispatchLookupResult:
+    """Structured result of querying Gateway dispatch deduplication state."""
+    status: GatewayDispatchStatus
+    dispatch_id: str
+    provider_message_id: Optional[str] = None
+    http_status: Optional[int] = None
+    error_code: Optional[str] = None
+    error_detail: Optional[str] = None
+    raw_dispatch: Optional[Dict[str, Any]] = None
+
+
 INTERNAL_GATEWAY_SECRET = os.getenv("INTERNAL_GATEWAY_SECRET") or os.getenv("WHATSAPP_GATEWAY_CALLBACK_SECRET") or ""
+
+
+def build_dispatch_auth_token(
+    project_id: Any,
+    message_id: Any,
+    dispatch_id: str,
+    fencing_token: int,
+    lease_expires_at_ms: int,
+    secret: Optional[str] = None,
+) -> Optional[str]:
+    """Build a short-lived HMAC-SHA256 dispatch authorization token for Gateway verification."""
+    signing_secret = (
+        secret
+        or os.getenv("INTERNAL_GATEWAY_SECRET")
+        or os.getenv("WHATSAPP_GATEWAY_CALLBACK_SECRET")
+        or resolve_gateway_api_key()
+        or ""
+    ).strip()
+    if not signing_secret:
+        return None
+    payload = {
+        "project_id": str(project_id),
+        "message_id": str(message_id),
+        "dispatch_id": dispatch_id,
+        "fencing_token": int(fencing_token),
+        "lease_expires_at": int(lease_expires_at_ms),
+    }
+    raw_json = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    payload_b64 = base64.urlsafe_b64encode(raw_json).decode("ascii").rstrip("=")
+    sig_hex = hmac.new(signing_secret.encode("utf-8"), payload_b64.encode("ascii"), hashlib.sha256).hexdigest()
+    return f"{payload_b64}.{sig_hex}"
 
 
 class WhatsAppGatewayClient:
@@ -185,7 +246,10 @@ class WhatsAppGatewayClient:
         to: str,
         message: str,
         message_type: str = "text",
-        extra: Optional[Dict[str, Any]] = None
+        extra: Optional[Dict[str, Any]] = None,
+        dispatch_id: Optional[str] = None,
+        dispatch_auth: Optional[str] = None,
+        fencing_token: Optional[int] = None,
     ) -> Dict[str, Any]:
         """
         Send message through active session.
@@ -194,14 +258,30 @@ class WhatsAppGatewayClient:
         Expected JSON dict with a top-level ``id`` (or nested ``message_id``, ``key.id``,
         ``data.id``, ``data.key.id``). Normalized so ``id`` is present at top level when found.
         """
+        from app.services.emergency_stop import is_emergency_stop_active
+        if await is_emergency_stop_active():
+            raise WhatsAppGatewayError("Outbound dispatch halted by global emergency stop")
+
         payload = {
             "to": to,
             "message": message,
             "message_type": message_type,
             "extra": extra or {}
         }
+        headers = {}
+        if dispatch_id:
+            payload["dispatch_id"] = dispatch_id
+            headers["X-Dispatch-Id"] = dispatch_id
+        if dispatch_auth:
+            headers["X-Dispatch-Auth"] = dispatch_auth
+        if fencing_token is not None:
+            headers["X-Fencing-Token"] = str(int(fencing_token))
         try:
-            resp = await self._client.post(f"{self.base_url}/sessions/{session_id}/messages", json=payload)
+            resp = await self._client.post(
+                f"{self.base_url}/sessions/{session_id}/messages",
+                json=payload,
+                headers=headers or None
+            )
             resp.raise_for_status()
             data = resp.json()
             if not isinstance(data, dict) or not data:
@@ -221,6 +301,120 @@ class WhatsAppGatewayClient:
         except Exception as e:
             msg = self._sanitize_message(str(e))
             raise WhatsAppGatewayError(f"Gateway send error: {msg}") from e
+
+    async def get_dispatch_status(
+        self,
+        session_id: str,
+        dispatch_id: str
+    ) -> GatewayDispatchLookupResult:
+        """Query persistent dispatch deduplication status from gateway with explicit typed outcomes."""
+        try:
+            resp = await self._client.get(f"{self.base_url}/sessions/{session_id}/dispatches/{dispatch_id}")
+        except (httpx.ConnectError, httpx.TimeoutException, httpx.NetworkError, OSError) as e:
+            err = self._sanitize_message(str(e))
+            logger.warning("Gateway unavailable during dispatch lookup", session_id=session_id, dispatch_id=dispatch_id, error=err)
+            return GatewayDispatchLookupResult(
+                status=GatewayDispatchStatus.GATEWAY_UNAVAILABLE,
+                dispatch_id=dispatch_id,
+                error_code="network_unavailable",
+                error_detail=err,
+            )
+        except Exception as e:
+            err = self._sanitize_message(str(e))
+            logger.warning("Gateway lookup failed unexpectedly", session_id=session_id, dispatch_id=dispatch_id, error=err)
+            return GatewayDispatchLookupResult(
+                status=GatewayDispatchStatus.GATEWAY_UNAVAILABLE,
+                dispatch_id=dispatch_id,
+                error_code="unexpected_client_error",
+                error_detail=err,
+            )
+
+        if resp.status_code == 404:
+            try:
+                body = resp.json()
+            except Exception:
+                body = None
+            if (
+                isinstance(body, dict)
+                and body.get("status") == "not_found"
+                and body.get("authoritative") is True
+            ):
+                return GatewayDispatchLookupResult(
+                    status=GatewayDispatchStatus.CONFIRMED_NOT_FOUND,
+                    dispatch_id=dispatch_id,
+                    http_status=404,
+                )
+            return GatewayDispatchLookupResult(
+                status=GatewayDispatchStatus.INVALID_RESPONSE,
+                dispatch_id=dispatch_id,
+                http_status=404,
+                error_code="non_authoritative_404",
+                error_detail="404 response lacked authoritative absence confirmation",
+            )
+
+        if resp.status_code in (401, 403):
+            return GatewayDispatchLookupResult(
+                status=GatewayDispatchStatus.GATEWAY_ERROR,
+                dispatch_id=dispatch_id,
+                http_status=resp.status_code,
+                error_code="gateway_auth_error",
+                error_detail=f"Gateway rejected authentication ({resp.status_code})",
+            )
+
+        if resp.status_code >= 400:
+            return GatewayDispatchLookupResult(
+                status=GatewayDispatchStatus.GATEWAY_ERROR,
+                dispatch_id=dispatch_id,
+                http_status=resp.status_code,
+                error_code=f"http_{resp.status_code}",
+                error_detail=self._sanitize_message(resp.text[:200]),
+            )
+
+        try:
+            body = resp.json()
+        except Exception:
+            return GatewayDispatchLookupResult(
+                status=GatewayDispatchStatus.INVALID_RESPONSE,
+                dispatch_id=dispatch_id,
+                http_status=resp.status_code,
+                error_code="invalid_json",
+                error_detail="Gateway returned non-JSON 200 response",
+            )
+
+        if not isinstance(body, dict) or not isinstance(body.get("dispatch"), dict):
+            return GatewayDispatchLookupResult(
+                status=GatewayDispatchStatus.INVALID_RESPONSE,
+                dispatch_id=dispatch_id,
+                http_status=resp.status_code,
+                error_code="missing_dispatch_object",
+                error_detail="Gateway 200 response missing dispatch payload",
+            )
+
+        disp = body["dispatch"]
+        disp_status = disp.get("status")
+        status_map = {
+            "SENT": GatewayDispatchStatus.FOUND_SENT,
+            "IN_PROGRESS": GatewayDispatchStatus.FOUND_IN_PROGRESS,
+            "UNCERTAIN": GatewayDispatchStatus.FOUND_UNCERTAIN,
+            "FAILED": GatewayDispatchStatus.FOUND_FAILED,
+        }
+        mapped = status_map.get(disp_status)
+        if not mapped:
+            return GatewayDispatchLookupResult(
+                status=GatewayDispatchStatus.INVALID_RESPONSE,
+                dispatch_id=dispatch_id,
+                http_status=resp.status_code,
+                error_code="unknown_dispatch_status",
+                error_detail=f"Unrecognized dispatch status: {disp_status}",
+            )
+
+        return GatewayDispatchLookupResult(
+            status=mapped,
+            dispatch_id=dispatch_id,
+            provider_message_id=disp.get("providerMessageId"),
+            http_status=resp.status_code,
+            raw_dispatch=disp,
+        )
 
     async def close_session(self, session_id: str) -> Dict[str, Any]:
         """Terminate and clean up session on gateway."""

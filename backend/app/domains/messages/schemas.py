@@ -75,6 +75,15 @@ class ConversationSummary(BaseModel):
     profile_id: Optional[str] = None # UUID as string
     overall_sentiment: Optional[str] = None
     is_vip: bool = False
+    ownership_state: str = "AI_ACTIVE"
+    assigned_agent_id: Optional[str] = None
+    assigned_agent_name: Optional[str] = None
+    takeover_at: Optional[str] = None
+    takeover_version: int = 1
+
+
+class TakeoverRequest(BaseModel):
+    reason: Optional[str] = None
 
 
 

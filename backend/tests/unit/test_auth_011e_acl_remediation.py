@@ -159,7 +159,8 @@ def test_14_alembic_revision_chain_is_linear_single_head() -> None:
     cfg = Config(str(BACKEND_DIR / "alembic.ini"))
     cfg.set_main_option("script_location", str(BACKEND_DIR / "alembic"))
     script = ScriptDirectory.from_config(cfg)
-    assert script.get_heads() == ["2026_11_27_outbox_rls_hardening"]
+    assert len(script.get_heads()) == 1
+    assert all(not isinstance(revision.down_revision, tuple) for revision in script.walk_revisions())
     rev = script.get_revision("2026_11_26_webhook_resolver_acl_repair")
     assert rev is not None and rev.down_revision == "2026_11_26_webhook_discovery_fn"
 

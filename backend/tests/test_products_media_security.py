@@ -8,6 +8,7 @@ from app.main import app as app_instance
 from app.db.models import User, Project, ProjectMember, ProjectRole, Product
 from app.core.database import AsyncSessionLocal
 from app.core.security import get_current_user_id
+from tests.db_test_config import set_tenant_seed_context
 
 pytestmark = pytest.mark.asyncio
 
@@ -15,27 +16,35 @@ async def setup_test_data(db):
     user_a = User(id=uuid4(), email=f'user_a_{uuid4()}@example.com', password_hash='pw', is_active=True)
     user_b = User(id=uuid4(), email=f'user_b_{uuid4()}@example.com', password_hash='pw', is_active=True)
     user_c = User(id=uuid4(), email=f'user_c_{uuid4()}@example.com', password_hash='pw', is_active=True)
-
-    db.add_all([user_a, user_b, user_c])
-    await db.commit()
-
     project_a = Project(id=uuid4(), owner_id=user_a.id, name='Project A', project_code=str(uuid4())[:8])
     project_b = Project(id=uuid4(), owner_id=user_b.id, name='Project B', project_code=str(uuid4())[:8])
-    db.add_all([project_a, project_b])
-    await db.commit()
 
+    await set_tenant_seed_context(db, user_id=user_a.id, project_id=project_a.id)
+    db.add(user_a)
+    await db.flush()
+    db.add(project_a)
+    await db.flush()
     member_a = ProjectMember(id=uuid4(), project_id=project_a.id, user_id=user_a.id, role=ProjectRole.OWNER.value)
-    member_b = ProjectMember(id=uuid4(), project_id=project_b.id, user_id=user_b.id, role=ProjectRole.OWNER.value)
-    db.add_all([member_a, member_b])
-    await db.commit()
-
     product_a = Product(
         id=uuid4(), project_id=project_a.id, name="Product A", price=10.0, in_stock=True
     )
+    db.add_all([member_a, product_a])
+    await db.flush()
+
+    await set_tenant_seed_context(db, user_id=user_b.id, project_id=project_b.id)
+    db.add(user_b)
+    await db.flush()
+    db.add(project_b)
+    await db.flush()
+    member_b = ProjectMember(id=uuid4(), project_id=project_b.id, user_id=user_b.id, role=ProjectRole.OWNER.value)
     product_b = Product(
         id=uuid4(), project_id=project_b.id, name="Product B", price=20.0, in_stock=True
     )
-    db.add_all([product_a, product_b])
+    db.add_all([member_b, product_b])
+    await db.flush()
+
+    await set_tenant_seed_context(db, user_id=user_c.id)
+    db.add(user_c)
     await db.commit()
 
     return {

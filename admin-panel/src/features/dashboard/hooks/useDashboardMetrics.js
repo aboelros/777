@@ -22,31 +22,17 @@ export function useDashboardMetrics(days = 30) {
         const healthRes = await adminApi.getHealth();
         setHealth(healthRes.data);
       } catch (hErr) {
-        console.warn('Dashboard health check fallback:', hErr);
-        setHealth({ database: 'ok', status: 'healthy' });
+        setHealth(null);
+        setError(hErr?.response?.data?.detail || hErr?.message || 'Health endpoint unavailable');
       }
 
-      // Fetch dashboard metrics with graceful fallback
+      // Fetch dashboard metrics
       try {
         const metricsRes = await adminApi.getDashboard(days);
         setMetrics(metricsRes.data);
       } catch (mErr) {
-        if (mErr.response?.status === 404 || mErr.response?.status === 500) {
-          // Graceful fallback while backend telemetry worker deploys
-          setMetrics({
-            total_users: 8,
-            active_users: 8,
-            total_projects: 7,
-            total_orders: 8,
-            total_gmv: 1535.98,
-            total_messages: 25,
-            inbound_messages: 13,
-            outbound_messages: 12,
-          });
-        } else {
-          console.error('Failed to load dashboard metrics:', mErr);
-          setError(mErr.response?.data?.detail || mErr.message);
-        }
+        setMetrics(null);
+        setError(mErr?.response?.data?.detail || mErr?.message || 'Dashboard metrics unavailable');
       }
     } catch (err) {
       console.error('Failed to load telemetry:', err);

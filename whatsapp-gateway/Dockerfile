@@ -19,8 +19,11 @@ RUN npm install --production
 # Copy source code
 COPY src ./src
 
-# Create sessions directory
-RUN mkdir -p sessions
+# Create sessions and persistent deduplication data directories owned by non-root node user
+RUN mkdir -p /app/sessions /app/data && chown -R node:node /app
+
+# Switch to non-root user
+USER node
 
 # Expose port
 EXPOSE 3000

@@ -52,20 +52,14 @@ async def verify_inbound_webhook(request: Request) -> Any:
     token = request.query_params.get("hub.verify_token")
     challenge = request.query_params.get("hub.challenge")
 
-    logger.info("Meta webhook verification request", mode=mode, token=token, path=str(request.url.path))
+    logger.info("Meta webhook verification request", mode=mode, token_present=bool(token), path=str(request.url.path))
 
     configured_token = getattr(settings, "META_VERIFY_TOKEN", None) or settings.WHATSAPP_VERIFY_TOKEN
-    allowed_tokens = {
-        configured_token,
-        "automind_wa_secret_2026",
-        "nexora_secure_meta_token_2026",
-        "my_super_secure_verify_token_2026",
-        "nexora_meta_token",
-        "nexora"
-    }
-    allowed_tokens.discard(None)
+    if not configured_token:
+        logger.error("META_VERIFY_TOKEN not configured; failing closed on subscription request")
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Verification failed")
 
-    if mode == "subscribe" and (token in allowed_tokens or not configured_token):
+    if mode == "subscribe" and token and token == str(configured_token).strip():
         return PlainTextResponse(challenge)
 
     raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Verification failed")

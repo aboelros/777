@@ -1,0 +1,99 @@
+# Caddy Production Ingress Configuration for Automio (3 Cores / 4 GB RAM Host)
+# Automatic HTTPS via Let's Encrypt / ZeroSSL once DNS A records point to 151.245.195.230.
+
+{
+    email admin@automio.app
+    admin off
+}
+
+# Local container healthcheck endpoint
+:80 {
+    handle /health {
+        respond "OK" 200
+    }
+}
+
+# Public Marketing Website
+automio.online {
+    encode zstd gzip
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains"
+        X-Content-Type-Options "nosniff"
+        Referrer-Policy "strict-origin-when-cross-origin"
+        Content-Security-Policy "default-src 'self'; connect-src 'self' https://formsubmit.co; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: https:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; script-src 'self' 'unsafe-inline'; frame-ancestors 'none'"
+    }
+
+    @hashed_assets {
+        path /assets/*
+    }
+    header @hashed_assets Cache-Control "public, max-age=31536000, immutable"
+
+    @non_hashed_static {
+        path *.woff2 *.svg *.png *.webp *.ico
+        not path /assets/*
+    }
+    header @non_hashed_static Cache-Control "public, max-age=3600"
+
+    @html_and_sw {
+        path / /index.html *.html /sw.js /service-worker.js /manifest.webmanifest
+    }
+    header @html_and_sw Cache-Control "no-cache"
+
+    root * /var/www/website
+    try_files {path} /index.html
+    file_server
+}
+
+# Merchant-Facing Application SPA
+app.automio.online {
+    encode zstd gzip
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains"
+        X-Content-Type-Options "nosniff"
+        Referrer-Policy "strict-origin-when-cross-origin"
+        Content-Security-Policy "default-src 'self'; font-src 'self' https://fonts.gstatic.com; connect-src 'self' https://api.automio.online wss://api.automio.online; img-src 'self' data: blob: https:; style-src 'self' 'unsafe-inline' https:; script-src 'self' 'unsafe-inline'; frame-ancestors 'none'"
+    }
+
+    @hashed_assets {
+        path /assets/*
+    }
+    header @hashed_assets Cache-Control "public, max-age=31536000, immutable"
+
+    @spa_html {
+        not path /assets/*
+    }
+    header @spa_html Cache-Control "no-cache"
+
+    root * /var/www/frontend
+    try_files {path} /index.html
+    file_server
+}
+
+# Internal Administrative Panel SPA (default-deny 403 until MFA/access-control is configured)
+admin.automio.online {
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains"
+        X-Content-Type-Options "nosniff"
+        Referrer-Policy "strict-origin-when-cross-origin"
+        Content-Security-Policy "frame-ancestors 'none'"
+    }
+
+    respond "Forbidden: Admin panel access disabled pending access-control configuration" 403
+}
+
+# Public HTTPS API Entry Point
+api.automio.online {
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains"
+        X-Content-Type-Options "nosniff"
+        Referrer-Policy "strict-origin-when-cross-origin"
+        Content-Security-Policy "frame-ancestors 'none'"
+    }
+
+    reverse_proxy backend:8000 {
+        header_up Host {host}
+        header_up X-Real-IP {remote_host}
+        header_up X-Forwarded-For {remote_host}
+        header_up X-Forwarded-Proto {scheme}
+    }
+}

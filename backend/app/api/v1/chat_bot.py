@@ -13,6 +13,7 @@ import structlog
 from app.core.database import get_db
 from app.core.security import get_current_user_id
 from app.domains.projects.models import Project
+from app.services.integration_policy_service import require_integration_enabled
 from app.services.ai_chat_bot import get_chat_bot
 
 router = APIRouter()
@@ -80,7 +81,29 @@ async def process_message(
     """
     # Verify project access
     await verify_project_access(project_id, user_id, db)
-    
+    await require_integration_enabled(db, project_id, message.channel)
+
+    # Enforce Human Takeover suppression on legacy AIChatBot endpoint
+    from sqlalchemy import select, or_
+    from app.domains.customers.models import CustomerProfile
+    cust_filters = []
+    if message.customer_id:
+        cust_filters.append(CustomerProfile.customer_id == str(message.customer_id))
+    if message.customer_phone:
+        cust_filters.append(CustomerProfile.phone == str(message.customer_phone))
+    if message.customer_email:
+        cust_filters.append(CustomerProfile.email == str(message.customer_email))
+    if cust_filters:
+        cust_res = await db.execute(
+            select(CustomerProfile).where(CustomerProfile.project_id == project_id, or_(*cust_filters)).limit(1)
+        )
+        cust = cust_res.scalar_one_or_none()
+        if cust and ((not bool(cust.ai_enabled)) or bool((cust.extra_data or {}).get("human_takeover"))):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={"error": "human_takeover_active", "message": "AI automation is paused while human takeover is active."},
+            )
+
     # Get AI chat bot with usage tracking
     chat_bot = get_chat_bot(db, project_id, UUID(user_id))
     
@@ -105,6 +128,8 @@ async def process_message(
             "cost": result.get("cost")
         }
         
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error("Failed to process message", error=str(e), project_id=str(project_id))
         raise HTTPException(
@@ -131,7 +156,24 @@ async def handle_order_inquiry(
     """
     # Verify project access
     await verify_project_access(project_id, user_id, db)
-    
+    await require_integration_enabled(db, project_id, inquiry.channel)
+
+    # Enforce Human Takeover suppression on legacy AIChatBot endpoint
+    from sqlalchemy import select
+    from app.domains.customers.models import CustomerProfile
+    cust_res = await db.execute(
+        select(CustomerProfile).where(
+            CustomerProfile.project_id == project_id,
+            CustomerProfile.customer_id == str(inquiry.customer_id),
+        ).limit(1)
+    )
+    cust = cust_res.scalar_one_or_none()
+    if cust and ((not bool(cust.ai_enabled)) or bool((cust.extra_data or {}).get("human_takeover"))):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"error": "human_takeover_active", "message": "AI automation is paused while human takeover is active."},
+        )
+
     # Get AI chat bot with usage tracking
     chat_bot = get_chat_bot(db, project_id, UUID(user_id))
     
@@ -149,6 +191,8 @@ async def handle_order_inquiry(
             "status": result.get("status")
         }
         
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error("Failed to handle order inquiry", error=str(e))
         raise HTTPException(

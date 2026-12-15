@@ -127,18 +127,22 @@ def test_process_message_queue_excludes_ai_and_send_message_task_terminalizes_qu
 
     # Legacy queued AI message is rejected AND transitioned to 'failed' so it never loops
     pid, mid = uuid4(), uuid4()
-    queued_ai = SimpleNamespace(
-        id=mid, project_id=pid, status="queued", direction=MessageDirection.OUTBOUND,
-        sender={"type": "ai_assistant"}, provider="telegram", platform="telegram",
-        recipient={"id": "123"}, content="ai", error_message=None,
-    )
     db = _mock_db()
-    db.execute = AsyncMock(return_value=MagicMock(scalar_one_or_none=MagicMock(return_value=queued_ai)))
+    executed_sql = []
+
+    async def _ai_exec(stmt, params=None):
+        executed_sql.append(str(stmt))
+        if len(executed_sql) == 1:
+            return MagicMock(fetchone=MagicMock(return_value=None))
+        if len(executed_sql) == 2:
+            return MagicMock(fetchone=MagicMock(return_value=("queued", "outbound", {"type": "ai_assistant"}, {})))
+        return MagicMock()
+
+    db.execute = _ai_exec
     with patch.object(send_message_task, "tenant_db", _tdb_cm(db)):
         res_s = send_message_task.run(str(pid), str(mid))
     assert res_s == {"status": "rejected", "reason": "durable_dispatch_authorization_required"}
-    assert queued_ai.status == "failed"
-    assert queued_ai.error_message == "durable_dispatch_authorization_required"
+    assert any("durable_dispatch_authorization_required" in s and "failed" in s for s in executed_sql)
     db.commit.assert_awaited_once()
 
 

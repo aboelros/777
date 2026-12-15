@@ -4,6 +4,7 @@
 
 import React, { useState } from 'react';
 import Card from '@/components/ui/Card';
+import Button from '@/components/ui/Button';
 import MetricCard from '@/features/dashboard/components/MetricCard';
 import { CreditCard, DollarSign, Users, Award } from 'lucide-react';
 import { useSubscriptions } from '../hooks/useSubscriptions';
@@ -11,7 +12,8 @@ import SubscriptionTable from '../components/SubscriptionTable';
 import TierModal from '../components/TierModal';
 
 export default function BillingPage() {
-  const { subscriptions, total, loading, error, overrideLimits } = useSubscriptions();
+  const [page, setPage] = useState(1);
+  const { subscriptions, total, loading, error, overrideLimits } = useSubscriptions(page);
   const [modalState, setModalState] = useState({ isOpen: false, subscription: null });
 
   const totalPaidRevenue = subscriptions.reduce((acc, curr) => acc + (curr.total_paid || 0), 0);
@@ -68,6 +70,17 @@ export default function BillingPage() {
           loading={loading}
           onOverride={(s) => setModalState({ isOpen: true, subscription: s })}
         />
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '0.85rem 1.25rem', borderTop: '1px solid var(--border)', fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
+          <span>Page {page} · {total} total records</span>
+          <div style={{ display: 'flex', gap: '0.5rem' }}>
+            <Button variant="secondary" size="sm" disabled={page <= 1 || loading} onClick={() => setPage((p) => Math.max(1, p - 1))}>
+              Previous
+            </Button>
+            <Button variant="secondary" size="sm" disabled={subscriptions.length < 50 || loading} onClick={() => setPage((p) => p + 1)}>
+              Next
+            </Button>
+          </div>
+        </div>
       </Card>
 
       <TierModal

@@ -122,8 +122,21 @@ class UsageTracker:
         usage = await self.get_project_usage(project_id)
         
         # Check each limit
-        limits = TIER_LIMITS.get(tier, TIER_LIMITS[SubscriptionTier.FREE])
-        
+        from app.domains.integrations.admission import capacity, slot_limits
+        beta_limits = {}
+        info = await capacity(self.db, project_id)
+        if info is not None:
+            usage["integrations"] = info["used"]
+            beta_limits["integrations"] = slot_limits(
+                info["limit"], info["used"], info["reason"] not in ("trial_expired", "subscription_required")
+            )
+        if subscription and (subscription.extra_data or {}).get("plan") == "beta_trial":
+            from app.services.subscription_service import SubscriptionService
+            service = SubscriptionService(self.db)
+            usage.update(await service.beta_usage(user_id))
+            statuses = await service.check_all_limits(user_id)
+            beta_limits.update({key: statuses[key] for key in ("messages", "ai_requests")})
+
         return {
             "tier": tier.value,
             "usage": usage,
@@ -132,7 +145,8 @@ class UsageTracker:
                 "orders": check_limit(tier, "orders", usage["orders"]),
                 "ai_requests": check_limit(tier, "ai_requests", usage["ai_requests"]),
                 "integrations": check_limit(tier, "integrations", usage["integrations"]),
-                "storage_gb": check_limit(tier, "storage_gb", int(usage["storage_gb"]))
+                "storage_gb": check_limit(tier, "storage_gb", int(usage["storage_gb"])),
+                **beta_limits,
             }
         }
     
@@ -194,6 +208,8 @@ class UsageTracker:
         
         total_usage["storage_gb"] = round(total_usage["storage_gb"], 3)
         
+        from app.services.subscription_service import SubscriptionService
+        total_usage.update(await SubscriptionService(self.db).beta_usage(user_id))
         return total_usage
 
 

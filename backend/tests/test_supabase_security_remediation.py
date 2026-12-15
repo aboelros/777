@@ -19,22 +19,29 @@ from app.domains.auth.models import RefreshToken
 from app.domains.integrations.models import OAuthState
 
 
+import os
+
+def _get_alembic_config():
+    base_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+    config = Config(os.path.join(base_dir, "alembic.ini"))
+    config.set_main_option("script_location", os.path.join(base_dir, "alembic"))
+    return config
+
+
 def _get_remediation_migration_module():
     """Load migration module via Alembic script directory."""
-    config = Config("alembic.ini")
-    config.set_main_option("script_location", "alembic")
+    config = _get_alembic_config()
     script = ScriptDirectory.from_config(config)
     rev = script.get_revision("f3a2b1c4e5d6")
     return rev.module
 
 
 def test_alembic_head_and_migration_chain():
-    """Verify migration lineage cleanly heads at f3a2b1c4e5d6."""
-    config = Config("alembic.ini")
-    config.set_main_option("script_location", "alembic")
+    """Verify migration lineage has a single head and cleanly includes f3a2b1c4e5d6."""
+    config = _get_alembic_config()
     script = ScriptDirectory.from_config(config)
     heads = script.get_heads()
-    assert heads == ["f3a2b1c4e5d6"]
+    assert len(heads) == 1, f"Expected single migration head, found divergent heads: {heads}"
     rev = script.get_revision("f3a2b1c4e5d6")
     assert rev.down_revision == "d8f3a1e5c2b4"
 
@@ -92,11 +99,12 @@ async def test_tenant_context_resolution_rejects_unrelated_user():
     project_a_id = uuid4()
 
     mock_db = AsyncMock()
+    mock_config_result = MagicMock()
     mock_project_result = MagicMock()
     mock_project_result.scalar_one_or_none.return_value = None
     mock_member_result = MagicMock()
     mock_member_result.scalar_one_or_none.return_value = None
-    mock_db.execute.side_effect = [mock_project_result, mock_member_result]
+    mock_db.execute.side_effect = [mock_config_result, mock_project_result, mock_member_result]
 
     with pytest.raises(HTTPException) as exc_info:
         await resolve_tenant_context(project_id=project_a_id, user_id=user_b_id, db=mock_db)
@@ -135,6 +143,7 @@ async def test_tenant_context_resolution_accepts_valid_member():
     member_id = uuid4()
 
     mock_db = AsyncMock()
+    mock_config_result = MagicMock()
     mock_owner_result = MagicMock()
     mock_owner_result.scalar_one_or_none.return_value = None
 
@@ -143,7 +152,8 @@ async def test_tenant_context_resolution_accepts_valid_member():
     mock_member.role = ProjectRole.MODERATOR
     mock_member_result = MagicMock()
     mock_member_result.scalar_one_or_none.return_value = mock_member
-    mock_db.execute.side_effect = [mock_owner_result, mock_member_result]
+    mock_tenant_config_result = MagicMock()
+    mock_db.execute.side_effect = [mock_config_result, mock_owner_result, mock_member_result, mock_tenant_config_result]
 
     context = await resolve_tenant_context(project_id=project_id, user_id=user_id, db=mock_db)
     assert isinstance(context, TenantContext)

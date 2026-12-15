@@ -6,6 +6,7 @@ from sqlalchemy import text, delete
 from app.main import app
 from app.core.database import AsyncSessionLocal
 from app.core.security import create_access_token
+from tests.db_test_config import set_tenant_seed_context
 
 pytestmark = pytest.mark.asyncio
 
@@ -25,25 +26,30 @@ async def test_payment_endpoints_tenant_isolation():
     proj_b_id = uuid4()
     
     async with AsyncSessionLocal() as db:
-        # Setup Users
+        # Setup Tenant A
+        await set_tenant_seed_context(db, user_id=user1, project_id=proj_a_id)
         u1 = User(id=user1, email=f"{user1}@example.com", password_hash="hash")
-        u2 = User(id=user2, email=f"{user2}@example.com", password_hash="hash")
-        db.add_all([u1, u2])
-        
-        # Setup Projects
         p1 = Project(id=proj_a_id, name="Project A", owner_id=user1, project_code=str(uuid4())[:8])
-        p2 = Project(id=proj_b_id, name="Project B", owner_id=user2, project_code=str(uuid4())[:8])
-        db.add_all([p1, p2])
+        db.add(u1)
         await db.flush()
-        
+        db.add(p1)
+        await db.flush()
         m1 = ProjectMember(project_id=proj_a_id, user_id=user1, role="owner")
-        m2 = ProjectMember(project_id=proj_b_id, user_id=user2, role="owner")
-        db.add_all([m1, m2])
-        
-        # Setup Customers
         cust_a = CustomerProfile(id=uuid4(), project_id=proj_a_id, name="Cust A", customer_id="ext1")
+        db.add_all([m1, cust_a])
+        await db.flush()
+
+        # Setup Tenant B
+        await set_tenant_seed_context(db, user_id=user2, project_id=proj_b_id)
+        u2 = User(id=user2, email=f"{user2}@example.com", password_hash="hash")
+        p2 = Project(id=proj_b_id, name="Project B", owner_id=user2, project_code=str(uuid4())[:8])
+        db.add(u2)
+        await db.flush()
+        db.add(p2)
+        await db.flush()
+        m2 = ProjectMember(project_id=proj_b_id, user_id=user2, role="owner")
         cust_b = CustomerProfile(id=uuid4(), project_id=proj_b_id, name="Cust B", customer_id="ext2")
-        db.add_all([cust_a, cust_b])
+        db.add_all([m2, cust_b])
         await db.commit()
 
     try:
@@ -112,10 +118,12 @@ async def test_payment_endpoints_tenant_isolation():
     finally:
         # Strict scoped cleanup
         async with AsyncSessionLocal() as db:
-            await db.execute(delete(Invoice).where(Invoice.project_id.in_([proj_a_id, proj_b_id])))
-            await db.execute(delete(PaymentLink).where(PaymentLink.project_id.in_([proj_a_id, proj_b_id])))
-            await db.execute(delete(CustomerProfile).where(CustomerProfile.project_id.in_([proj_a_id, proj_b_id])))
-            await db.execute(delete(ProjectMember).where(ProjectMember.project_id.in_([proj_a_id, proj_b_id])))
-            await db.execute(delete(Project).where(Project.id.in_([proj_a_id, proj_b_id])))
-            await db.execute(delete(User).where(User.id.in_([user1, user2])))
+            for uid, pid in ((user1, proj_a_id), (user2, proj_b_id)):
+                await set_tenant_seed_context(db, user_id=uid, project_id=pid)
+                await db.execute(delete(Invoice).where(Invoice.project_id == pid))
+                await db.execute(delete(PaymentLink).where(PaymentLink.project_id == pid))
+                await db.execute(delete(CustomerProfile).where(CustomerProfile.project_id == pid))
+                await db.execute(delete(ProjectMember).where(ProjectMember.project_id == pid))
+                await db.execute(delete(Project).where(Project.id == pid))
+                await db.execute(delete(User).where(User.id == uid))
             await db.commit()

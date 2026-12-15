@@ -11,6 +11,7 @@ from fastapi import HTTPException
 
 from app.core.database import AsyncSessionLocal
 from app.core.context import TenantContext
+from tests.db_test_config import set_tenant_seed_context
 from app.db.models import User, Project
 from app.domains.social.models import SocialMediaPost, SocialMediaComment
 from app.domains.social.repository import SocialMediaPostRepository, SocialMediaCommentRepository
@@ -29,63 +30,59 @@ pytestmark = pytest.mark.asyncio
 async def setup_test_social_environment():
     async with AsyncSessionLocal() as db:
         user_a = User(id=uuid4(), email=f"user_soc_a_{uuid4()}@example.com", password_hash="hash")
-        user_b = User(id=uuid4(), email=f"user_soc_b_{uuid4()}@example.com", password_hash="hash")
-        db.add_all([user_a, user_b])
-        await db.flush()
-
         proj_a = Project(id=uuid4(), name="Project Social A", owner_id=user_a.id, project_code=str(uuid4())[:8])
-        proj_b = Project(id=uuid4(), name="Project Social B", owner_id=user_b.id, project_code=str(uuid4())[:8])
-        db.add_all([proj_a, proj_b])
+        await set_tenant_seed_context(db, user_id=user_a.id, project_id=proj_a.id)
+        db.add(user_a)
+        await db.flush()
+        db.add(proj_a)
         await db.flush()
 
-        # Posts
         post_a = SocialMediaPost(
             id=uuid4(), project_id=proj_a.id, platform="facebook", external_id=f"fb-post-a-{uuid4()}",
             content="Post A content", likes_count=100, comments_count=10, engagement_rate=12.0
         )
-        post_b = SocialMediaPost(
-            id=uuid4(), project_id=proj_b.id, platform="facebook", external_id=f"fb-post-b-{uuid4()}",
-            content="Post B secret content", likes_count=200, comments_count=20, engagement_rate=15.0
-        )
-        db.add_all([post_a, post_b])
-
-        # Comments
         comm_a = SocialMediaComment(
             id=uuid4(), project_id=proj_a.id, platform="facebook", external_id=f"fb-comm-a-{uuid4()}",
             post_id=post_a.external_id, content="Comment on Post A", responded=False
+        )
+        int_a = Integration(
+            id=uuid4(), project_id=proj_a.id, provider="facebook", status=IntegrationStatus.CONNECTED,
+            config={"page_id": "page-a", "access_token": "token-a"}
+        )
+        cust_a = CustomerProfile(id=uuid4(), project_id=proj_a.id, customer_id=f"cust-a-{uuid4()}", name="Customer A")
+        camp_a = DripCampaign(id=uuid4(), project_id=proj_a.id, name="Campaign A", trigger_type="manual")
+        db.add_all([post_a, comm_a, int_a, cust_a, camp_a])
+        await db.flush()
+        step_a = DripStep(id=uuid4(), campaign_id=camp_a.id, step_order=1, content_template="Hello {{name}} from A", delay_hours=1)
+        db.add(step_a)
+        await db.flush()
+
+        user_b = User(id=uuid4(), email=f"user_soc_b_{uuid4()}@example.com", password_hash="hash")
+        proj_b = Project(id=uuid4(), name="Project Social B", owner_id=user_b.id, project_code=str(uuid4())[:8])
+        await set_tenant_seed_context(db, user_id=user_b.id, project_id=proj_b.id)
+        db.add(user_b)
+        await db.flush()
+        db.add(proj_b)
+        await db.flush()
+
+        post_b = SocialMediaPost(
+            id=uuid4(), project_id=proj_b.id, platform="facebook", external_id=f"fb-post-b-{uuid4()}",
+            content="Post B secret content", likes_count=200, comments_count=20, engagement_rate=15.0
         )
         comm_b = SocialMediaComment(
             id=uuid4(), project_id=proj_b.id, platform="facebook", external_id=f"fb-comm-b-{uuid4()}",
             post_id=post_b.external_id, content="Confidential Comment B", responded=False
         )
-        db.add_all([comm_a, comm_b])
-
-        # Integrations
-        int_a = Integration(
-            id=uuid4(), project_id=proj_a.id, provider="facebook", status=IntegrationStatus.CONNECTED,
-            config={"page_id": "page-a", "access_token": "token-a"}
-        )
         int_b = Integration(
             id=uuid4(), project_id=proj_b.id, provider="facebook", status=IntegrationStatus.CONNECTED,
             config={"page_id": "page-b", "access_token": "token-b"}
         )
-        db.add_all([int_a, int_b])
-
-        # Customers
-        cust_a = CustomerProfile(id=uuid4(), project_id=proj_a.id, customer_id=f"cust-a-{uuid4()}", name="Customer A")
         cust_b = CustomerProfile(id=uuid4(), project_id=proj_b.id, customer_id=f"cust-b-{uuid4()}", name="Customer B")
-        db.add_all([cust_a, cust_b])
-
-        # Drip Campaigns
-        camp_a = DripCampaign(id=uuid4(), project_id=proj_a.id, name="Campaign A", trigger_type="manual")
         camp_b = DripCampaign(id=uuid4(), project_id=proj_b.id, name="Campaign B", trigger_type="manual")
-        db.add_all([camp_a, camp_b])
+        db.add_all([post_b, comm_b, int_b, cust_b, camp_b])
         await db.flush()
-
-        step_a = DripStep(id=uuid4(), campaign_id=camp_a.id, step_order=1, content_template="Hello {{name}} from A", delay_hours=1)
         step_b = DripStep(id=uuid4(), campaign_id=camp_b.id, step_order=1, content_template="Secret step B", delay_hours=1)
-        db.add_all([step_a, step_b])
-
+        db.add(step_b)
         await db.commit()
 
         ctx_a = TenantContext(project_id=proj_a.id, user_id=user_a.id, role="owner")

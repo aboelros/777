@@ -13,7 +13,20 @@ from app.core.security import get_current_user_id
 from app.services.subscription_service import SubscriptionService
 
 
+async def _resolve_billing_owner_id(user_id: str, db: AsyncSession, project_id: UUID | None = None) -> UUID:
+    """Resolve the project owner's user_id when project_id is supplied so team members share the owner's quota."""
+    if project_id is not None:
+        from sqlalchemy import select
+        from app.domains.projects.models import Project
+        res = await db.execute(select(Project.owner_id).where(Project.id == project_id))
+        owner_id = res.scalar_one_or_none()
+        if owner_id:
+            return owner_id
+    return UUID(user_id)
+
+
 async def check_message_limit(
+    project_id: UUID | None = None,
     user_id: str = Depends(get_current_user_id),
     db: AsyncSession = Depends(get_db)
 ) -> str:
@@ -22,9 +35,10 @@ async def check_message_limit(
     Raises HTTPException if limit exceeded.
     """
     subscription_service = SubscriptionService(db)
-    
+    owner_uuid = await _resolve_billing_owner_id(user_id, db, project_id)
+
     result = await subscription_service.check_and_enforce_limit(
-        UUID(user_id), "messages"
+        owner_uuid, "messages"
     )
     
     if not result["allowed"]:
@@ -43,6 +57,7 @@ async def check_message_limit(
 
 
 async def check_order_limit(
+    project_id: UUID | None = None,
     user_id: str = Depends(get_current_user_id),
     db: AsyncSession = Depends(get_db)
 ) -> str:
@@ -51,9 +66,10 @@ async def check_order_limit(
     Raises HTTPException if limit exceeded.
     """
     subscription_service = SubscriptionService(db)
-    
+    owner_uuid = await _resolve_billing_owner_id(user_id, db, project_id)
+
     result = await subscription_service.check_and_enforce_limit(
-        UUID(user_id), "orders"
+        owner_uuid, "orders"
     )
     
     if not result["allowed"]:

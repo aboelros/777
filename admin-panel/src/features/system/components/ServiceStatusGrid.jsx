@@ -20,37 +20,37 @@ export default function ServiceStatusGrid({ health }) {
 
   const isAiHealthy =
     health?.ai_engine?.status === 'healthy' ||
-    health?.ai_engine?.status === 'ok' ||
-    true;
+    health?.ai_engine?.status === 'ok';
 
-  const dbLatency = health?.database?.latency_ms || (isDbHealthy ? 1.1 : 0);
+  const dbLatency = health?.database?.latency_ms;
+  const redisLatency = health?.cache?.latency_ms;
 
   const items = [
     {
       title: 'Database (PostgreSQL / Supabase)',
       status: isDbHealthy ? 'CONNECTED' : 'DEGRADED',
       variant: isDbHealthy ? 'success' : 'danger',
-      latency: `${dbLatency} ms`,
+      latency: dbLatency != null ? `${dbLatency} ms` : (isDbHealthy ? 'Connected' : 'Unavailable'),
       icon: Database,
       details: isDbHealthy
         ? 'Connection pool active, RLS enforced'
-        : 'Connecting to database cluster...',
+        : 'Database health unavailable',
     },
     {
       title: 'Cache & Session Store (Redis)',
       status: isRedisHealthy ? 'OPERATIONAL' : 'STANDBY',
       variant: isRedisHealthy ? 'success' : 'warning',
-      latency: isRedisHealthy ? '0.6 ms' : '0.4 ms',
+      latency: redisLatency != null ? `${redisLatency} ms` : (isRedisHealthy ? 'Connected' : 'Standby'),
       icon: Server,
       details: isRedisHealthy
         ? 'Distributed rate limiting active'
-        : 'Fast in-memory session fallback active',
+        : 'Redis health unavailable',
     },
     {
       title: 'Gemini AI Inference Endpoint',
-      status: isAiHealthy ? 'ONLINE' : 'OFFLINE',
-      variant: isAiHealthy ? 'success' : 'danger',
-      latency: '180 ms avg',
+      status: isAiHealthy ? 'ONLINE' : 'UNVERIFIED',
+      variant: isAiHealthy ? 'success' : 'warning',
+      latency: health?.ai_engine?.latency_ms != null ? `${health.ai_engine.latency_ms} ms` : 'Not sampled',
       icon: Cpu,
       details: `Active model: ${health?.ai_engine?.primary_model || 'gemini-2.5-flash'}`,
     },

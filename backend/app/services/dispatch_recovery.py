@@ -28,6 +28,17 @@ async def finalize_runtime_dispatch(
 ) -> str:
     """Finalize outbox and dispatch intent based on runtime result status."""
     status = res.get("status") if isinstance(res, dict) else None
+    if status in ("quota_denied", "integration_disabled"):
+        reason = str(res.get("reason", "quota_denied"))
+        review = reason in ("confirmed", "reserved", "uncertain")
+        if lease_token:
+            target = (DispatchIntentStatus.MANUAL_RECONCILIATION_REQUIRED if review
+                      else DispatchIntentStatus.FAILED)
+            await DispatchIntentRepository(db).update_status(
+                f"msg:{msg_id}"[:64], lease_token, target, error_details=reason
+            )
+        await fail_outbox_job(db, dedup_key, reason, retryable=False, fencing_token=fencing_token)
+        return status
     if status == "uncertain":
         reason = str(res.get("reason") or "uncertain_delivery")
         if lease_token:
@@ -53,11 +64,17 @@ async def poll_and_dispatch_outbox_batch(
     throttle_seconds: int = 30,
 ) -> Dict[str, int]:
     """Discover due PENDING/RETRYABLE outbox jobs and dispatch via CanonicalAIRuntime."""
+    from app.services.emergency_stop import is_emergency_stop_active
+    if await is_emergency_stop_active():
+        logger.warning("poll_and_dispatch_outbox_batch halted by global emergency stop")
+        return {"discovered": 0, "dispatched": 0, "failed": 0, "halted": 1}
+
     from app.domains.ai.service_live_runtime import CanonicalAIRuntime
     from app.services.dispatch_bridge import (
         bridge_complete_intent,
         record_ai_failure_safely,
     )
+    from app.services.integration_policy_service import is_integration_enabled
 
     async with scheduler_discovery_session() as sdb:
         jobs = await discover_and_throttle_outbox_jobs(
@@ -91,6 +108,14 @@ async def poll_and_dispatch_outbox_batch(
                 )
                 if not authorized:
                     continue
+                if not await is_integration_enabled(tdb, job["project_id"], msg.platform):
+                    await finalize_runtime_dispatch(
+                        tdb, msg.id, dedup_key, fencing_token, lease_token,
+                        {"status": "integration_disabled", "reason": f"integration_disabled:{msg.platform}"},
+                        bridge_complete_intent,
+                    )
+                    failed += 1
+                    continue
 
                 runtime = CanonicalAIRuntime(
                     tdb, context=TenantContext(project_id=job["project_id"], roles=["system"])
@@ -112,7 +137,7 @@ async def poll_and_dispatch_outbox_batch(
                 outcome = await finalize_runtime_dispatch(
                     tdb, msg.id, dedup_key, fencing_token, lease_token, res, bridge_complete_intent
                 )
-                if outcome == "uncertain":
+                if outcome in ("uncertain", "quota_denied", "integration_disabled"):
                     failed += 1
                 elif outcome == "dispatched":
                     dispatched += 1
@@ -149,6 +174,9 @@ async def sweep_stale_dispatch_intents(batch_limit: int = 50) -> Dict[str, Any]:
                 report = await OrphanReconciliationService(tdb).sweep_and_reconcile(
                     batch_limit=batch_limit
                 )
+                await tdb.commit()
+                from app.services.beta_quota import recover_pending
+                await recover_pending(tdb, proj_id)
                 await tdb.commit()
                 intents_scanned += report.scanned_count
                 intents_reconciled += report.reconciled_count

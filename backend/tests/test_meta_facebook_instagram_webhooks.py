@@ -16,6 +16,7 @@ from unittest.mock import patch
 from app.main import app
 from app.core.config import settings
 from app.core.database import AsyncSessionLocal
+from tests.db_test_config import set_tenant_seed_context
 from app.domains.auth.models import User
 from app.domains.projects.models import Project
 from app.domains.integrations.models import Integration, IntegrationStatus, IntegrationProvider
@@ -114,26 +115,37 @@ async def test_facebook_and_instagram_echo_rejection():
 async def test_facebook_and_instagram_tenant_routing_and_isolation():
     """Verify Facebook and Instagram webhooks route to correct tenant via page_id."""
     async with AsyncSessionLocal() as session:
-        user = User(id=uuid4(), email=f"meta_test_{uuid4().hex[:8]}@example.com", password_hash="pw", is_active=True)
+        user_id = uuid4()
+        proj_a_id = uuid4()
+        proj_b_id = uuid4()
+        await set_tenant_seed_context(session, user_id=user_id, project_id=proj_a_id)
+        user = User(id=user_id, email=f"meta_test_{uuid4().hex[:8]}@example.com", password_hash="pw", is_active=True)
         session.add(user)
+        await session.flush()
 
         # Tenant A with Facebook
-        project_a = Project(id=uuid4(), owner_id=user.id, name="Brand A", project_code=f"PRJ-FB-{uuid4().hex[:6]}")
+        project_a = Project(id=proj_a_id, owner_id=user.id, name="Brand A", project_code=f"PRJ-FB-{uuid4().hex[:6]}")
         session.add(project_a)
+        await session.flush()
         fb_page_id = f"fb_page_{uuid4().hex[:8]}"
         int_fb = Integration(
+            id=uuid4(),
             project_id=project_a.id,
             provider="facebook",
             status=IntegrationStatus.CONNECTED,
             config={"page_id": fb_page_id, "access_token": "token_fb"},
         )
         session.add(int_fb)
+        await session.flush()
 
         # Tenant B with Instagram
-        project_b = Project(id=uuid4(), owner_id=user.id, name="Brand B", project_code=f"PRJ-IG-{uuid4().hex[:6]}")
+        await set_tenant_seed_context(session, user_id=user_id, project_id=proj_b_id)
+        project_b = Project(id=proj_b_id, owner_id=user.id, name="Brand B", project_code=f"PRJ-IG-{uuid4().hex[:6]}")
         session.add(project_b)
+        await session.flush()
         ig_page_id = f"ig_page_{uuid4().hex[:8]}"
         int_ig = Integration(
+            id=uuid4(),
             project_id=project_b.id,
             provider="instagram",
             status=IntegrationStatus.CONNECTED,

@@ -17,6 +17,7 @@ from sqlalchemy import select
 import app.db.models  # noqa: F401
 from app.core.database import AsyncSessionLocal
 from app.core.context import TenantContext
+from tests.db_test_config import set_tenant_seed_context
 from app.domains.auth.models import User
 from app.domains.projects.models import Project, BusinessContext
 from app.domains.projects.repository import ProjectRepository
@@ -35,6 +36,8 @@ async def test_full_customer_journey_end_to_end():
     async with AsyncSessionLocal() as session:
         # Step 1: User Registration
         user_id = uuid4()
+        project_a_id = uuid4()
+        await set_tenant_seed_context(session, user_id=user_id, project_id=project_a_id)
         user_a = User(
             id=user_id,
             email=f"journey_{uuid4().hex[:8]}@example.com",
@@ -43,10 +46,11 @@ async def test_full_customer_journey_end_to_end():
             is_active=True,
         )
         session.add(user_a)
+        await session.flush()
 
         # Step 2: Project Creation
         project_a = Project(
-            id=uuid4(),
+            id=project_a_id,
             owner_id=user_a.id,
             name="E2E Brand Store",
             project_code=f"PRJ-E2E-{uuid4().hex[:8]}",
@@ -151,6 +155,7 @@ async def test_full_customer_journey_end_to_end():
         rec_res = await reconcile_stripe_checkout_completed(session, stripe_session_payload)
         assert rec_res.get("status") == "reconciled"
 
+        await set_tenant_seed_context(session, project_id=project_a.id)
         await session.refresh(payment_link)
         await session.refresh(invoice)
         await session.refresh(order)
@@ -177,9 +182,13 @@ async def test_full_customer_journey_end_to_end():
             name="Brand B",
             project_code=f"PRJ-B-{uuid4().hex[:8]}",
         )
-        session.add_all([user_b, project_b])
+        await set_tenant_seed_context(session, user_id=user_b.id, project_id=project_b.id)
+        session.add(user_b)
+        await session.flush()
+        session.add(project_b)
         await session.commit()
 
+        await set_tenant_seed_context(session, project_id=project_b.id)
         t_b_prods = (await session.execute(
             select(Product).where(Product.project_id == project_b.id)
         )).scalars().all()
@@ -191,12 +200,14 @@ async def test_full_customer_journey_end_to_end():
         assert len(t_b_invs) == 0
 
         # Step 10: Clean Project Deletion & Cascade Safety
+        await set_tenant_seed_context(session, user_id=user_a.id, project_id=project_a.id)
         project_repo = ProjectRepository(session)
         deleted = await project_repo.delete(id=project_a.id)
         assert deleted is not None
         await session.commit()
 
         # Verify cascades: products, images, contexts, payment links removed
+        await set_tenant_seed_context(session, project_id=project_a.id)
         surviving_prods = (await session.execute(
             select(Product).where(Product.project_id == project_a.id)
         )).scalars().all()

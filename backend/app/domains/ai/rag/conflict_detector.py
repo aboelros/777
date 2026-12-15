@@ -25,23 +25,38 @@ class PolicyConflictDetector:
         Scans retrieved candidate chunks and query conditions for unresolved contradictions.
         Returns True if a substantive policy conflict is detected.
         """
+        return cls.analyze_conflicts(candidates, query)["is_conflicting"]
+
+    @classmethod
+    def analyze_conflicts(cls, candidates: List[Dict[str, Any]], query: Optional[str] = None) -> Dict[str, Any]:
+        """
+        Scans retrieved candidate chunks for same-domain contradictions with auditable reason.
+        """
+        if not candidates or len(candidates) < 2:
+            return {"is_conflicting": False, "reason": None}
+
+        # Filter out explicitly superseded policies when any active/non-superseded candidate exists
+        active_candidates = [
+            c for c in candidates
+            if (c.get("policy_status") or (c.get("metadata_info") or {}).get("policy_status")) != "superseded"
+        ]
+        if active_candidates:
+            candidates = active_candidates
+
         if query:
             from .evidence_verifier import normalize_arabic_text
             from .policy_resolver import PolicyPrecedenceResolver
             q_norm = normalize_arabic_text(query)
             pres = PolicyPrecedenceResolver.resolve_query(q_norm, query, candidates)
             if pres.is_conflicting:
-                return True
-
-        if not candidates or len(candidates) < 2:
-            return False
+                return {"is_conflicting": True, "reason": "PolicyPrecedenceResolver detected unresolved conflict"}
 
         policy_candidates = [
             c for c in candidates
             if c.get("source_type") == "policy" or "policy" in str(c.get("title", "")).lower()
         ]
         if len(policy_candidates) < 2:
-            return False
+            return {"is_conflicting": False, "reason": None}
 
         # Group by detected topic / semantic cluster
         by_topic: Dict[str, List[Dict[str, Any]]] = {}
@@ -52,90 +67,106 @@ class PolicyConflictDetector:
         for topic, chunks in by_topic.items():
             if len(chunks) < 2:
                 continue
+            conflict_reason = cls._topic_has_numeric_conflict(chunks, topic)
+            if conflict_reason:
+                return {"is_conflicting": True, "reason": conflict_reason}
 
-            # If documents share a topic, verify if their numeric facts conflict
-            if cls._topic_has_numeric_conflict(chunks):
-                return True
-
-        return False
+        return {"is_conflicting": False, "reason": None}
 
     @classmethod
     def _extract_topic(cls, chunk: Dict[str, Any]) -> str:
-        """Categorizes chunk into a standardized policy topic."""
+        """Categorizes chunk into a standardized policy topic without conflating distinct domains."""
         title = (chunk.get("title") or "").lower()
         content = (chunk.get("content") or "").lower()
+        # Prefer title first so Exchange Policy isn't misclassified as Return Policy
+        if any(w in title for w in ["exchange", "استبدال", "تبديل"]):
+            return "exchange_policy"
+        if any(w in title for w in ["return", "refund", "استرجاع", "ترجيع"]):
+            return "return_policy"
+        if any(w in title for w in ["warranty", "ضمان"]):
+            return "warranty_policy"
+        if any(w in title for w in ["shipping", "delivery", "شحن", "توصيل"]):
+            return "shipping_policy"
+        if any(w in title for w in ["payment", "دفع"]):
+            return "payment_policy"
+
         combined = f"{title} {content}"
-
-        if any(w in combined for w in ["return window", "فترة الاسترجاع", "14-day", "calendar days", "استرجاع", "ترجيع"]):
-            return "return_window"
-        if any(w in combined for w in ["size exchange", "تبديل المقاس", "رسوم الاستبدال"]):
-            return "size_exchange_fee"
+        if any(w in combined for w in ["size exchange", "model exchange", "تبديل المقاس", "رسوم الاستبدال"]):
+            return "exchange_policy"
+        if any(w in combined for w in ["return window", "return policy", "فترة الاسترجاع", "استرجاع"]):
+            return "return_policy"
         if any(w in combined for w in ["warranty", "ضمان التصنيع", "فترة الضمان"]):
-            return "warranty_guarantee"
-        if any(w in combined for w in ["defective", "عيب صناعة", "wrong item"]):
-            return "defective_guarantee"
-        if any(w in combined for w in ["standard delivery", "تكلفة الشحن", "shipping rate", "مصاريف شحن"]):
-            return "shipping_rate"
-        if any(w in combined for w in ["free delivery threshold", "شحن مجاني", "subtotal exceeding"]):
-            return "free_shipping_threshold"
-        if any(w in combined for w in ["same-day", "نفس اليوم"]):
-            return "same_day_delivery"
+            return "warranty_policy"
+        if any(w in combined for w in ["standard shipping", "shipping rate", "تكلفة الشحن", "مصاريف شحن"]):
+            return "shipping_policy"
 
-        # Fallback to normalized title
-        return re.sub(r"[^\w]", "_", title.strip()) or "general_policy"
+        # Missing/ambiguous scope: keep isolated by title so unrelated docs don't falsely conflict
+        return re.sub(r"[^\w]", "_", title.strip()) or f"unscoped_{chunk.get('document_id', '')}"
 
     @classmethod
-    def _topic_has_numeric_conflict(cls, chunks: List[Dict[str, Any]]) -> bool:
+    def _extract_scoped_claims(cls, text: str, topic: str) -> Dict[str, Set[str]]:
+        """Extract unit-qualified numeric claims, ignoring ISO calendar dates."""
+        cleaned = re.sub(r"\b\d{4}-\d{2}-\d{2}\b", " ", text.lower())
+        claims: Dict[str, Set[str]] = {}
+        day_matches = re.findall(r"\b(\d+(?:-\d+)?)\s*(?:-\s*)?(?:calendar\s+|business\s+)?days?\b", cleaned)
+        year_matches = re.findall(r"\b(\d+(?:-\d+)?)\s*(?:-\s*)?years?\b", cleaned)
+        month_matches = re.findall(r"\b(\d+(?:-\d+)?)\s*(?:-\s*)?months?\b", cleaned)
+        egp_matches = re.findall(r"\b(\d+(?:,\d+)?)\s*egp\b", cleaned)
+        if day_matches:
+            # Distinguish refund processing days from return/exchange window days
+            if topic == "return_policy":
+                ret_days = re.findall(r"(?:return|within)\s+(\d+(?:-\d+)?)\s*(?:calendar\s+)?days?", cleaned)
+                if ret_days:
+                    claims["window_days"] = set(ret_days)
+            else:
+                claims["days"] = set(day_matches)
+        if year_matches:
+            claims["years"] = set(year_matches)
+        if month_matches:
+            claims["months"] = set(month_matches)
+        if egp_matches:
+            claims["egp"] = set(egp_matches)
+        return claims
+
+    @classmethod
+    def _topic_has_numeric_conflict(cls, chunks: List[Dict[str, Any]], topic: str = "policy") -> Optional[str]:
         """
-        Checks whether chunks sharing a topic make incompatible numerical assertions
+        Checks whether chunks sharing a topic make incompatible unit-qualified assertions
         without differentiating metadata (such as distinct regions or conditions).
         """
-        # Collect extracted numbers with their distinguishing scopes
         observations = []
         for c in chunks:
-            nums = set(re.findall(r"\b\d+\b", c.get("content", "")))
-            if not nums:
+            claims = cls._extract_scoped_claims(c.get("content", ""), topic)
+            if not claims:
                 continue
             meta = c.get("metadata_info") or {}
-            # Derive distinguishing scope from metadata or content
             scope = cls._extract_scope(c, meta)
-            doc_id = str(c.get("document_id", ""))
             observations.append({
-                "doc_id": doc_id,
-                "nums": nums,
+                "doc_id": str(c.get("document_id", "")),
+                "claims": claims,
                 "scope": scope,
-                "title": c.get("title", "")
+                "title": c.get("title", ""),
             })
 
         if len(observations) < 2:
-            return False
+            return None
 
-        # Compare pairs
         for i in range(len(observations)):
             for j in range(i + 1, len(observations)):
-                obs_a = observations[i]
-                obs_b = observations[j]
-
-                # If scopes are explicitly distinct (e.g. Cairo vs Upper Egypt), not a conflict
+                obs_a, obs_b = observations[i], observations[j]
                 if obs_a["scope"] and obs_b["scope"] and obs_a["scope"] != obs_b["scope"]:
                     continue
+                shared_units = set(obs_a["claims"].keys()) & set(obs_b["claims"].keys())
+                for unit in sorted(shared_units):
+                    if obs_a["claims"][unit] != obs_b["claims"][unit]:
+                        reason = (
+                            f"Conflicting {unit} in {topic}: '{obs_a['title']}'={sorted(obs_a['claims'][unit])} "
+                            f"vs '{obs_b['title']}'={sorted(obs_b['claims'][unit])}"
+                        )
+                        logger.warning("Cross-document policy conflict identified", reason=reason)
+                        return reason
 
-                # If numbers differ and scopes are identical or undefined
-                if obs_a["nums"] != obs_b["nums"]:
-                    # Intersecting non-identical numbers without distinguishing scope
-                    logger.warning(
-                        "Cross-document policy conflict identified",
-                        doc_a=obs_a["doc_id"],
-                        title_a=obs_a["title"],
-                        nums_a=list(obs_a["nums"]),
-                        doc_b=obs_b["doc_id"],
-                        title_b=obs_b["title"],
-                        nums_b=list(obs_b["nums"]),
-                        scope=obs_a["scope"] or "unscoped"
-                    )
-                    return True
-
-        return False
+        return None
 
     @classmethod
     def _extract_scope(cls, chunk: Dict[str, Any], meta: Dict[str, Any]) -> Optional[str]:

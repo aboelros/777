@@ -39,20 +39,28 @@ export default function Sidebar() {
   const { t } = useTranslation();
   const isAdmin = user?.role === 'admin';
 
-  // Fetch AI usage statistics
-  const { data: stats } = useQuery({
-    queryKey: ['ai-usage-stats', currentProject?.id],
+  // Share ['message-stats'] queryKey with NotificationBell so React Query deduplicates polling
+  const { data: messageStats } = useQuery({
+    queryKey: ['message-stats', currentProject?.id],
     queryFn: async () => {
-      if (!currentProject) return null;
-      const [messageStats, usageStats] = await Promise.all([
-        api.messages.stats(currentProject.id),
-        api.assistant.usage(currentProject.id)
-      ]);
-      return { ...messageStats, ...usageStats };
+      if (!currentProject?.id) return null;
+      return await api.messages.stats(currentProject.id);
     },
     enabled: !!currentProject?.id,
     refetchInterval: 30000,
   });
+
+  const { data: usageStats } = useQuery({
+    queryKey: ['ai-usage-stats', currentProject?.id],
+    queryFn: async () => {
+      if (!currentProject?.id) return null;
+      return await api.assistant.usage(currentProject.id);
+    },
+    enabled: !!currentProject?.id,
+    refetchInterval: 30000,
+  });
+
+  const stats = messageStats || usageStats ? { ...messageStats, ...usageStats } : null;
 
   const aiUsagePercent = stats ? Math.round(stats.automation_rate || 0) : 0;
   const aiGeneratedMessages = stats?.ai_generated_messages || 0;
@@ -60,19 +68,19 @@ export default function Sidebar() {
 
   const navigation = [
     { name: t('sidebar.dashboard'), to: '/', icon: LayoutDashboard },
-    { name: t('sidebar.projects'), to: '/projects', icon: Building },
-    { name: t('sidebar.integrations'), to: '/integrations', icon: Plug },
-    { name: t('sidebar.pipeline'), to: '/deals', icon: Trello },
-    { name: t('sidebar.ai_assistant'), to: '/assistant', icon: Bot },
-    { name: t('sidebar.orders'), to: '/orders', icon: ShoppingCart },
     { name: t('sidebar.inbox'), to: '/inbox', icon: MessageSquare },
+    { name: t('sidebar.orders'), to: '/orders', icon: ShoppingCart },
+    { name: t('sidebar.pipeline'), to: '/deals', icon: Trello },
     { name: t('sidebar.products'), to: '/products', icon: Package },
-    { name: t('sidebar.training'), to: '/bot-training', icon: GraduationCap },
     { name: t('sidebar.social'), to: '/social-media', icon: Hash },
     { name: t('sidebar.campaigns'), to: '/campaigns', icon: GitBranch },
-    { name: t('sidebar.payments'), to: '/payments', icon: CreditCard },
+    { name: t('sidebar.projects'), to: '/projects', icon: Building },
+    { name: t('sidebar.integrations'), to: '/integrations', icon: Plug },
+    { name: t('sidebar.ai_assistant'), to: '/assistant', icon: Bot },
+    { name: t('sidebar.training'), to: '/bot-training', icon: GraduationCap },
     { name: t('sidebar.reports'), to: '/reports', icon: BarChart3 },
     { name: t('sidebar.finance') || 'Financial Engine', to: '/finance', icon: TrendingUp },
+    { name: t('sidebar.payments'), to: '/payments', icon: CreditCard },
     { name: t('sidebar.usage'), to: '/usage', icon: Activity },
     { name: t('sidebar.subscription'), to: '/subscription', icon: CreditCard },
     { name: t('sidebar.settings'), to: '/settings', icon: Settings },
@@ -81,7 +89,7 @@ export default function Sidebar() {
 
   return (
     <aside
-      className="w-64 bg-[#050814]/80 backdrop-blur-2xl flex flex-col relative z-20 border-r border-white/10 select-none flex-shrink-0 shadow-[4px_0_30px_rgba(0,0,0,0.5)]"
+      className="w-64 max-w-full bg-[#050814]/80 backdrop-blur-2xl flex flex-col relative z-20 border-r border-white/10 select-none flex-shrink-0 shadow-[4px_0_30px_rgba(0,0,0,0.5)]"
       aria-label="Application sidebar"
     >
       {/* Brand Header */}
@@ -114,7 +122,8 @@ export default function Sidebar() {
             to={item.to}
             className={({ isActive }) =>
               cn(
-                'flex items-center gap-3 px-3.5 py-2.5 rounded-xl transition-all duration-200 group relative text-sm',
+                ['/projects', '/reports', '/settings'].includes(item.to) && 'mt-4',
+                'focus-visible:ring-2 focus-visible:ring-sky-400 flex items-center gap-3 px-3.5 py-2.5 rounded-xl transition-all duration-200 group relative text-sm',
                 isActive
                   ? 'text-white bg-gradient-to-r from-sky-500/20 via-blue-500/10 to-transparent font-semibold border border-sky-400/30 shadow-[0_0_16px_rgba(56,189,248,0.2)]'
                   : 'text-slate-400 hover:text-white hover:bg-white/[0.06] font-medium border border-transparent'

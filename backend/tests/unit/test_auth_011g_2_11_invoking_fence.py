@@ -153,32 +153,38 @@ def test_process_incoming_message_does_not_retry_when_fenced_uncertain():
 
 
 @pytest.mark.asyncio
-async def test_provider_id_normalization_telegram_and_outbound_traceability():
-    """Telegram result.message_id is extracted, complete_intent stays PROVIDER_ACCEPTED, and outbound Message stores trace metadata."""
+async def test_provider_id_normalization_and_beta_outbound_traceability():
+    """Normalize provider IDs and retain trace metadata on supported WhatsApp outbound."""
+    from app.domains.ai.orchestrator import AIOrchestrator
     from app.core.context import TenantContext
     from app.domains.ai.dispatch.models import DispatchIntentStatus
     from app.domains.ai.dispatch.repository import DispatchIntentRepository
     from app.domains.ai.service_live_runtime import CanonicalAIRuntime
     from app.services.dispatch_recovery import finalize_runtime_dispatch
+    from app.services.beta_quota import receipt_id
 
     pid, cid, src_mid = uuid4(), uuid4(), uuid4()
     db = _mock_db()
     added = []
     db.add = MagicMock(side_effect=added.append)
-    cust = SimpleNamespace(id=cid, project_id=pid, name="Cust", avatar_url=None, customer_id="tg_1", platform_accounts={"telegram": "999"})
-    tg_client = SimpleNamespace(send_message=AsyncMock(return_value={"ok": True, "result": {"message_id": 88421}}))
+    assert AIOrchestrator._extract_provider_message_id({"ok": True, "result": {"message_id": 88421}}) == "88421"
+    cust = SimpleNamespace(id=cid, project_id=pid, name="Cust", avatar_url=None, customer_id="wa_1", platform_accounts={"whatsapp": "201000000001"})
+    wa_client = SimpleNamespace(send_message=AsyncMock(return_value={"status": "success", "id": "88421"}))
 
     rt = CanonicalAIRuntime(db, context=TenantContext(project_id=pid, roles=["system"]))
-    rt.integration_clients["telegram"] = tg_client
-    rt.bind_dispatch_lease(src_mid, "lease-tg", require_lease=True)
-    rt._turn_set("send_token", "_active_send_token", "tok-tg")
+    rt.integration_clients["whatsapp"] = wa_client
+    rt.bind_dispatch_lease(src_mid, "lease-wa", require_lease=True)
+    rt._turn_set("send_token", "_active_send_token", "tok-wa")
+    meter = SimpleNamespace(token="quota-token", reserve=AsyncMock(), settle=AsyncMock())
 
     with patch("app.domains.ai.service_live_runtime.tenant_database_session", _tdb_cm(db)), \
+         patch("app.services.integration_policy_service.is_integration_enabled", AsyncMock(return_value=True)), \
+         patch("app.services.subscription_service.SubscriptionService.meter", return_value=meter), \
          patch("app.domains.ai.rag.evidence_gate.EvidenceSufficiencyGate.verify_post_generation", side_effect=lambda m, *a, **kw: m), \
          patch("app.domains.ai.service_live_runtime.ConversationControlService.validate_and_consume_token", AsyncMock(return_value=(True, "ok"))), \
          patch("app.domains.ai.dispatch.repository.DispatchIntentRepository.mark_invoking", AsyncMock(return_value=True)), \
          patch("app.domains.customers.repository.CustomerProfileRepository.get_profile_by_context", AsyncMock(return_value=cust)):
-        res = await rt._send_message(cid, "hello tg", "telegram", project_id=pid)
+        res = await rt._send_message(cid, "hello wa", "whatsapp", project_id=pid)
 
     assert res["status"] == "success"
     assert res["id"] == "88421" and res["provider_message_id"] == "88421"
@@ -186,21 +192,24 @@ async def test_provider_id_normalization_telegram_and_outbound_traceability():
     assert added[0].external_id == "88421"
     assert added[0].status == "sent"
     assert added[0].extra_data == {
+        "quota_receipt": receipt_id("quota-token"),
         "dispatch_intent_id": f"msg:{src_mid}",
         "source_message_id": str(src_mid),
         "provider_message_id": "88421",
     }
+    meter.reserve.assert_awaited_once()
+    meter.settle.assert_awaited_once_with("confirmed")
 
     # finalize_runtime_dispatch forwards provider_message_id, and complete_intent sets PROVIDER_ACCEPTED
     m_bridge = AsyncMock(return_value=True)
     with patch("app.services.dispatch_recovery.complete_outbox_job", AsyncMock()):
-        await finalize_runtime_dispatch(db, src_mid, "dk", 1, "lease-tg", res, m_bridge)
-    m_bridge.assert_awaited_once_with(db, src_mid, "lease-tg", provider_message_id="88421")
+        await finalize_runtime_dispatch(db, src_mid, "dk", 1, "lease-wa", res, m_bridge)
+    m_bridge.assert_awaited_once_with(db, src_mid, "lease-wa", provider_message_id="88421")
 
     repo_db = _mock_db()
     repo = DispatchIntentRepository(repo_db)
     repo.get_by_intent_id = AsyncMock(return_value=SimpleNamespace(status=DispatchIntentStatus.PROVIDER_ACCEPTED.value))
-    await repo.complete_intent(f"msg:{src_mid}", "lease-tg", provider_message_id="88421")
+    await repo.complete_intent(f"msg:{src_mid}", "lease-wa", provider_message_id="88421")
     vals = repo_db.execute.await_args.args[0].compile().params
     assert vals["status"] == DispatchIntentStatus.PROVIDER_ACCEPTED.value
     assert vals["provider_message_id"] == "88421"

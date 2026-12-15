@@ -159,8 +159,14 @@ class PolicyPrecedenceResolver:
             )
 
         # 4. Commercial & Pricing Precedence
-        has_threshold = any(w in q_norm for w in ["1200", "1300", "1400", "1500", "2000", "مجاني", "مجانا", "free"]) or bool(re.search(r"\b(1[2-9]\d\d|[2-9]\d{3,})\b", q_norm))
-        if is_ship and has_threshold and has_same_day:
+        # Strip unit-qualified specs (e.g., 20000mAh, 65W, 500GB) so product specs are never mistaken for order subtotals
+        q_no_units = re.sub(r"\b\d+(?:\.\d+)?\s*(?:mah|wh|gb|tb|mb|w|v|a|mm|cm|hz|db|inch)\b", " ", q_norm)
+        has_threshold = (
+            any(w in q_no_units for w in ["مجاني", "مجانا", "free"])
+            or bool(re.search(r"\b(1[2-9]\d\d|[2-9]\d{3,})\b", q_no_units))
+        )
+        is_transport_restriction = any(w in q_norm for w in ["air express", "air shipping", "lithium", "battery", "powerbank", "شحن جوي"])
+        if is_ship and has_threshold and has_same_day and not (is_transport_restriction and not any(w in q_no_units for w in ["مجاني", "مجانا", "free", "threshold", "حد ادني"])):
             return PolicyResolution(
                 is_conflicting=True, is_unanswerable=True,
                 rejection_reason="conflict_same_day_vs_free_threshold",

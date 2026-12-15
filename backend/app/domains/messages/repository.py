@@ -99,7 +99,15 @@ class MessageRepository(BaseRepository[Message]):
         )
 
         if provider and provider.lower() != "all":
-            query = query.where(self.model.provider == provider)
+            if provider.lower() in ["instagram", "facebook", "whatsapp"]:
+                query = query.where(or_(
+                    self.model.provider == provider,
+                    self.model.platform == provider,
+                    and_(self.model.provider == "meta", self.model.platform == provider),
+                    and_(self.model.provider == "wa_gateway", self.model.platform == provider),
+                ))
+            else:
+                query = query.where(self.model.provider == provider)
 
         start_date = datetime.utcnow() - timedelta(days=days)
         query = query.where(self.model.created_at >= start_date)

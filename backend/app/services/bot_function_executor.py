@@ -7,7 +7,7 @@ from typing import Dict, Any, List, Optional
 from uuid import UUID
 from datetime import datetime, timedelta
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, func, and_, or_
+from sqlalchemy import select, func, and_, or_, String
 import structlog
 
 from app.domains.orders.models import Order
@@ -756,60 +756,46 @@ class BotFunctionExecutor:
         }
 
     async def _create_order(self, params: Dict[str, Any]) -> Dict[str, Any]:
-        """Create a new order based on chat instructions"""
-        customer_id = params.get("customer_id")
+        """Create a new order enforced with authoritative Decimal pricing and inventory accounting."""
+        customer_id_raw = params.get("customer_id")
         items = params.get("items", [])
-        total = params.get("total", 0.0)
-        currency = params.get("currency", "USD")
-        status = params.get("status", "pending")
-        
-        # If customer_id is a formatted string like "UUID", clean it
-        if customer_id:
-             try:
-                 customer_id = UUID(str(customer_id))
-             except ValueError:
-                 # Try to lookup customer if not a UUID (e.g. email/phone)
-                 # For now, require valid UUID or fail
-                 return {"success": False, "error": "Invalid customer_id format"}
-
-        # Link to customer profile if possible
-        # We might need to find the profile from the conversation context if customer_id is missing
-        
+        customer_id = None
+        if customer_id_raw:
+            try:
+                customer_id = UUID(str(customer_id_raw))
+            except (ValueError, TypeError):
+                pass
+        if not customer_id:
+            import uuid
+            customer_id = uuid.uuid4()
         if not items:
             return {"success": False, "error": "Order must have items"}
-            
-        import uuid
-        external_id = f"AI-{str(uuid.uuid4())[:8].upper()}"
-        
         try:
-            new_order = Order(
+            from app.domains.ai.tools.service_order_integrity import OrderIntegrityService
+            res = await OrderIntegrityService.create_verified_order(
+                session=self.db,
                 project_id=self.project_id,
                 customer_id=customer_id,
-                external_id=external_id,
-                status=status,
-                total=float(total),
-                currency=currency,
-                items=items,
-                extra_data={"source": "ai_assistant", "created_via": "chat"}
+                raw_items=items,
+                shipping_address=params.get("shipping_address"),
+                customer_name=params.get("customer_name"),
+                customer_phone=params.get("customer_phone"),
+                customer_email=params.get("customer_email"),
+                notes=params.get("notes") or "Created via assistant chat"
             )
-            
-            self.db.add(new_order)
-            await self.db.commit()
-            await self.db.refresh(new_order)
-            
-            logger.info("Order created by AI", order_id=str(new_order.id), external_id=external_id)
-            
-            return {
-                "success": True,
-                "data": {
-                    "order_id": str(new_order.id),
-                    "external_id": external_id,
-                    "status": status,
-                    "total": total,
-                    "currency": currency,
-                    "message": f"Order #{external_id} created successfully."
+            if res.get("status") == "success":
+                return {
+                    "success": True,
+                    "data": {
+                        "order_id": res.get("order_id"),
+                        "external_id": res.get("external_id"),
+                        "status": "pending",
+                        "total": res.get("total"),
+                        "currency": res.get("currency"),
+                        "message": res.get("message")
+                    }
                 }
-            }
+            return {"success": False, "error": res.get("message", "Order verification failed")}
         except Exception as e:
             logger.error("Failed to create order via AI", error=str(e))
             return {"success": False, "error": f"Failed to create order: {str(e)}"}

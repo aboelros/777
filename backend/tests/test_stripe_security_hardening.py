@@ -17,6 +17,7 @@ from httpx import AsyncClient, ASGITransport
 
 from app.main import app
 from app.core.database import AsyncSessionLocal
+from tests.db_test_config import set_tenant_seed_context
 from app.domains.projects.models import Project
 from app.domains.auth.models import User
 from app.domains.billing.models import Invoice, PaymentLink
@@ -30,16 +31,20 @@ from app.services.stripe_service import (
 async def test_stripe_idempotency_preserves_original_payment_timestamp():
     """Verify duplicate checkout.session.completed does not overwrite paid_at or corrupt status."""
     async with AsyncSessionLocal() as session:
+        user_id = uuid4()
+        project_id = uuid4()
+        await set_tenant_seed_context(session, user_id=user_id, project_id=project_id)
         user = User(
-            id=uuid4(),
+            id=user_id,
             email=f"idemp_{uuid4().hex[:8]}@example.com",
             password_hash="pw",
             name="Idempotency User",
             is_active=True,
         )
         session.add(user)
+        await session.flush()
         project = Project(
-            id=uuid4(),
+            id=project_id,
             owner_id=user.id,
             name="Idempotency Project",
             project_code=f"PRJ-{uuid4().hex[:8]}",
@@ -67,6 +72,7 @@ async def test_stripe_idempotency_preserves_original_payment_timestamp():
         result = await reconcile_stripe_checkout_completed(session, session_data)
         assert result.get("status") == "already_paid"
 
+        await set_tenant_seed_context(session, project_id=project.id)
         await session.refresh(invoice)
         assert invoice.status == "paid"
         # Verify paid_at was NOT overwritten with current timestamp
@@ -77,16 +83,20 @@ async def test_stripe_idempotency_preserves_original_payment_timestamp():
 async def test_stripe_amount_mismatch_rejected():
     """Verify that a session with an altered amount is rejected and does not mark invoice as paid."""
     async with AsyncSessionLocal() as session:
+        user_id = uuid4()
+        project_id = uuid4()
+        await set_tenant_seed_context(session, user_id=user_id, project_id=project_id)
         user = User(
-            id=uuid4(),
+            id=user_id,
             email=f"amount_{uuid4().hex[:8]}@example.com",
             password_hash="pw",
             name="Amount User",
             is_active=True,
         )
         session.add(user)
+        await session.flush()
         project = Project(
-            id=uuid4(),
+            id=project_id,
             owner_id=user.id,
             name="Amount Project",
             project_code=f"PRJ-{uuid4().hex[:8]}",
@@ -114,6 +124,7 @@ async def test_stripe_amount_mismatch_rejected():
         assert result.get("status") == "rejected"
         assert result.get("reason") == "amount_mismatch"
 
+        await set_tenant_seed_context(session, project_id=project.id)
         await session.refresh(invoice)
         assert invoice.status == "draft"  # Remains draft, NOT paid!
 
@@ -122,29 +133,38 @@ async def test_stripe_amount_mismatch_rejected():
 async def test_stripe_cross_tenant_spoofing_rejected():
     """Verify that a session claiming a foreign project_id is rejected."""
     async with AsyncSessionLocal() as session:
+        user_id = uuid4()
+        project_a_id = uuid4()
+        project_b_id = uuid4()
+        await set_tenant_seed_context(session, user_id=user_id, project_id=project_a_id)
         user = User(
-            id=uuid4(),
+            id=user_id,
             email=f"tenant_{uuid4().hex[:8]}@example.com",
             password_hash="pw",
             name="Tenant User",
             is_active=True,
         )
         session.add(user)
+        await session.flush()
         project_a = Project(
-            id=uuid4(),
+            id=project_a_id,
             owner_id=user.id,
             name="Tenant Project A",
             project_code=f"PRJ-{uuid4().hex[:8]}",
         )
+        session.add(project_a)
+        await session.flush()
+        await set_tenant_seed_context(session, user_id=user_id, project_id=project_b_id)
         project_b = Project(
-            id=uuid4(),
+            id=project_b_id,
             owner_id=user.id,
             name="Tenant Project B",
             project_code=f"PRJ-{uuid4().hex[:8]}",
         )
-        session.add_all([project_a, project_b])
+        session.add(project_b)
         await session.flush()
 
+        await set_tenant_seed_context(session, user_id=user_id, project_id=project_a_id)
         invoice = Invoice(
             project_id=project_a.id,
             invoice_number="INV-TENANT-001",
@@ -165,6 +185,7 @@ async def test_stripe_cross_tenant_spoofing_rejected():
         assert result.get("status") == "rejected"
         assert result.get("reason") == "tenant_mismatch"
 
+        await set_tenant_seed_context(session, project_id=project_a.id)
         await session.refresh(invoice)
         assert invoice.status == "draft"
 
@@ -173,16 +194,20 @@ async def test_stripe_cross_tenant_spoofing_rejected():
 async def test_stripe_out_of_order_expiration_does_not_downgrade_paid():
     """Verify that an expired checkout event cannot downgrade a paid payment link."""
     async with AsyncSessionLocal() as session:
+        user_id = uuid4()
+        project_id = uuid4()
+        await set_tenant_seed_context(session, user_id=user_id, project_id=project_id)
         user = User(
-            id=uuid4(),
+            id=user_id,
             email=f"ooo_{uuid4().hex[:8]}@example.com",
             password_hash="pw",
             name="OOO User",
             is_active=True,
         )
         session.add(user)
+        await session.flush()
         project = Project(
-            id=uuid4(),
+            id=project_id,
             owner_id=user.id,
             name="OOO Project",
             project_code=f"PRJ-{uuid4().hex[:8]}",
@@ -205,5 +230,6 @@ async def test_stripe_out_of_order_expiration_does_not_downgrade_paid():
         result = await reconcile_stripe_checkout_failed(session, {"id": test_session_id})
         assert result.get("status") == "ignored"
 
+        await set_tenant_seed_context(session, project_id=project.id)
         await session.refresh(link)
         assert link.status == "paid"  # Status preserved

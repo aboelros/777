@@ -38,8 +38,12 @@ async def verify_project_access(
         HTTPException: 403 if user lacks required role
     """
     from app.domains.projects.models import Project, ProjectMember
-    
+    from app.api.dependencies.tenant import set_user_session_context, set_tenant_session_context
+
     try:
+        # 0. Bind transaction-scoped user context for RLS on projects/project_members
+        await set_user_session_context(db, UUID(str(user_id)))
+
         # 1. Check if user is the global owner of the project
         result = await db.execute(
             select(Project).where(
@@ -50,6 +54,7 @@ async def verify_project_access(
         project = result.scalar_one_or_none()
         
         if project:
+            await set_tenant_session_context(db, project_id)
             return project
             
         # 2. Check ProjectMember table
@@ -87,6 +92,9 @@ async def verify_project_access(
                 detail=f"Action requires one of these roles: {[r.value for r in required_roles]}"
             )
         
+        # Bind transaction-scoped tenant context for RLS before returning project
+        await set_tenant_session_context(db, project_id)
+
         # Return the project associated with the member
         result = await db.execute(select(Project).where(Project.id == project_id))
         project = result.scalar_one()

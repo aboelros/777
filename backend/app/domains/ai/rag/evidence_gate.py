@@ -3,6 +3,7 @@ Automio V1.48.6.8 — Evidence Sufficiency Gate.
 Enforces deterministic evidence authorization across four explicit decision states:
 ANSWER_SUPPORTED, ASK_CLARIFICATION, ABSTAIN_UNSUPPORTED, ABSTAIN_CONFLICT.
 """
+import re
 from typing import List, Dict, Any, Optional
 from uuid import UUID
 from pydantic import BaseModel
@@ -126,7 +127,16 @@ class EvidenceSufficiencyGate:
             return "international_shipping"
 
         for domain, tokens in cls.UNSUPPORTED_SERVICES.items():
-            if any(t in q_norm for t in tokens):
+            matched = False
+            for t in tokens:
+                if t.isascii() and t.replace(" ", "").isalnum():
+                    if re.search(rf"\b{re.escape(t)}\b", q_norm):
+                        matched = True
+                        break
+                elif t in q_norm:
+                    matched = True
+                    break
+            if matched:
                 if domain == "tailoring_repair" and any(w in q_norm for w in ["ضمان", "عيب", "صناعه", "مفكوكه", "ديفوه", "تالف"]):
                     continue
                 return domain

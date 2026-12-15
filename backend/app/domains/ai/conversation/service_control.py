@@ -76,13 +76,19 @@ class ConversationControlService:
 
         extra = dict(customer.extra_data or {})
         version = int(extra.get("takeover_version", 1))
-        takeover_flag = (not bool(customer.ai_enabled)) or bool(extra.get("human_takeover"))
+        takeover_flag = (not bool(getattr(customer, "ai_enabled", True))) or bool(extra.get("human_takeover"))
+        ownership_state = extra.get("ownership_state") or ("HUMAN_ACTIVE" if takeover_flag else "AI_ACTIVE")
 
         return {
             "ai_enabled": not takeover_flag,
             "takeover_version": version,
             "is_takeover": takeover_flag,
-            "customer_id": str(customer.id)
+            "ownership_state": ownership_state,
+            "assigned_agent_id": extra.get("assigned_agent_id"),
+            "assigned_agent_name": extra.get("assigned_agent_name"),
+            "takeover_at": extra.get("last_takeover_at"),
+            "takeover_reason": extra.get("takeover_reason"),
+            "customer_id": str(customer.id),
         }
 
     @classmethod
@@ -107,7 +113,16 @@ class ConversationControlService:
 
     @classmethod
     async def record_human_takeover(
-        cls, session: AsyncSession, project_id: UUID, customer_id: UUID, disable_ai: bool = True, reason: Optional[str] = None
+        cls,
+        session: AsyncSession,
+        project_id: UUID,
+        customer_id: UUID,
+        disable_ai: bool = True,
+        reason: Optional[str] = None,
+        actor_user_id: Optional[UUID] = None,
+        actor_name: Optional[str] = None,
+        target_state: Optional[str] = None,
+        preserve_ownership: bool = False,
     ) -> int:
         """Atomically transition conversation control and increment takeover version."""
         stmt = select(CustomerProfile).where(
@@ -120,17 +135,49 @@ class ConversationControlService:
 
         extra = dict(customer.extra_data or {})
         new_version = int(extra.get("takeover_version", 1)) + 1
+        now_iso = datetime.now(timezone.utc).isoformat()
         extra["takeover_version"] = new_version
-        extra["last_takeover_at"] = datetime.now(timezone.utc).isoformat()
-        if reason:
-            extra["takeover_reason"] = str(reason)
-        customer.extra_data = extra
-        customer.ai_enabled = not disable_ai
+        extra["last_takeover_at"] = now_iso
 
+        if not preserve_ownership:
+            prev_state = extra.get("ownership_state") or ("HUMAN_ACTIVE" if (not getattr(customer, "ai_enabled", True) or extra.get("human_takeover")) else "AI_ACTIVE")
+            resolved_state = target_state or ("HUMAN_ACTIVE" if disable_ai else "AI_ACTIVE")
+            extra["ownership_state"] = resolved_state
+            extra["human_takeover"] = bool(disable_ai)
+
+            if disable_ai:
+                if actor_user_id:
+                    extra["assigned_agent_id"] = str(actor_user_id)
+                if actor_name:
+                    extra["assigned_agent_name"] = actor_name
+                if reason:
+                    extra["takeover_reason"] = str(reason)
+            else:
+                extra.pop("assigned_agent_id", None)
+                extra.pop("assigned_agent_name", None)
+                if reason:
+                    extra["takeover_reason"] = str(reason)
+
+            audit = list(extra.get("takeover_audit") or [])
+            audit.append({
+                "from": prev_state,
+                "to": resolved_state,
+                "version": new_version,
+                "actor_id": str(actor_user_id) if actor_user_id else None,
+                "actor_name": actor_name,
+                "reason": str(reason) if reason else None,
+                "at": now_iso,
+            })
+            extra["takeover_audit"] = audit[-50:]
+            customer.ai_enabled = not disable_ai
+
+        customer.extra_data = extra
         await session.flush()
         logger.info(
             "Human takeover state transitioned",
-            project_id=str(project_id), customer_id=str(customer_id), new_version=new_version, ai_enabled=customer.ai_enabled,
+            project_id=str(project_id), customer_id=str(customer_id), new_version=new_version,
+            ai_enabled=customer.ai_enabled, ownership_state=extra.get("ownership_state"),
+            preserve_ownership=preserve_ownership,
         )
         return new_version
 
@@ -151,7 +198,7 @@ class ConversationControlService:
                 return False, "customer_not_found"
 
             extra = dict(customer.extra_data or {})
-            if not customer.ai_enabled or bool(extra.get("human_takeover")):
+            if not getattr(customer, "ai_enabled", True) or bool(extra.get("human_takeover")):
                 await cls._safe_rollback(session)
                 return False, "human_takeover_active"
             db_version = int(extra.get("takeover_version", 1))

@@ -1,0 +1,244 @@
+version: '3.8'
+
+# Production Docker Compose for Automio SaaS (Ubuntu 24.04 LTS / 3 Cores / 4 GB RAM)
+# Hardware Profile: 3.0 Cores Max | 2,100 MB Container Hard Limit | Zero Published Internal Ports
+
+networks:
+  automio-network:
+    driver: bridge
+
+volumes:
+  redis_data:
+  celerybeat_data:
+  gateway_data:
+  caddy_data:
+  caddy_config:
+
+services:
+  # Caddy Reverse Proxy, Automated TLS & Static SPA Host
+  caddy:
+    image: caddy:2-alpine
+    container_name: automio-caddy
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./automio-website:/var/www/website:ro
+      - ./frontend/dist:/var/www/frontend:ro
+      - ./admin-panel/dist:/var/www/admin:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - automio-network
+    depends_on:
+      - backend
+      - whatsapp-gateway
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://127.0.0.1:80/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "50m"
+        max-file: "5"
+    deploy:
+      resources:
+        limits:
+          cpus: '0.20'
+          memory: 100M
+        reservations:
+          memory: 40M
+
+  # Redis 7 In-Memory Broker & Cache (Bound to 128MB with noeviction + requirepass auth)
+  redis:
+    image: redis:7-alpine
+    container_name: automio-redis
+    restart: unless-stopped
+    env_file:
+      - ./backend/.env.production
+    command: >
+      sh -c 'redis-server /usr/local/etc/redis/redis.conf --requirepass "$$REDIS_PASSWORD"'
+    volumes:
+      - ./redis/redis.conf:/usr/local/etc/redis/redis.conf:ro
+      - redis_data:/data
+    networks:
+      - automio-network
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "50m"
+        max-file: "5"
+    deploy:
+      resources:
+        limits:
+          cpus: '0.25'
+          memory: 200M
+        reservations:
+          memory: 64M
+
+  # FastAPI Backend Service (Single Async Uvicorn Worker, Supabase Connected)
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+      target: production
+    container_name: automio-backend
+    restart: unless-stopped
+    env_file:
+      - ./backend/.env.production
+    networks:
+      - automio-network
+    depends_on:
+      redis:
+        condition: service_healthy
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 1
+    stop_grace_period: 30s
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')\" || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "50m"
+        max-file: "5"
+    deploy:
+      resources:
+        limits:
+          cpus: '1.00'
+          memory: 650M
+        reservations:
+          memory: 350M
+
+  # Celery Asynchronous Task Worker Only (concurrency=1, explicit queue coverage)
+  celery:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+      target: production
+    container_name: automio-celery
+    restart: unless-stopped
+    env_file:
+      - ./backend/.env.production
+    networks:
+      - automio-network
+    depends_on:
+      redis:
+        condition: service_healthy
+      backend:
+        condition: service_healthy
+    command: >
+      sh -c 'exec celery -A app.workers.celery_app worker -Q "$${CELERY_WORKER_QUEUES:-celery_probe}" --concurrency=1 --loglevel=warning'
+    stop_grace_period: 30s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "50m"
+        max-file: "5"
+    deploy:
+      resources:
+        limits:
+          cpus: '0.40'
+          memory: 350M
+        reservations:
+          memory: 200M
+
+  # Celery Beat Scheduler Only (fail-closed behind 'beat' profile and ENABLE_CELERY_BEAT=true)
+  celery-beat:
+    profiles: ["beat"]
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+      target: production
+    container_name: automio-celery-beat
+    restart: unless-stopped
+    env_file:
+      - ./backend/.env.production
+    volumes:
+      - celerybeat_data:/app/celerybeat
+    networks:
+      - automio-network
+    depends_on:
+      redis:
+        condition: service_healthy
+      backend:
+        condition: service_healthy
+    command: >
+      sh -c 'if [ "$${ENABLE_CELERY_BEAT:-false}" != "true" ]; then
+        echo "FAIL CLOSED: ENABLE_CELERY_BEAT must be true to start Beat" >&2;
+        exit 1;
+      fi;
+      exec celery -A app.workers.celery_app beat -s /app/celerybeat/celerybeat-schedule --loglevel=warning'
+    stop_grace_period: 15s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "50m"
+        max-file: "5"
+    deploy:
+      resources:
+        limits:
+          cpus: '0.10'
+          memory: 128M
+        reservations:
+          memory: 64M
+
+  # WhatsApp Gateway Service (Node.js 20 / Baileys, Database-Backed Auth State)
+  whatsapp-gateway:
+    build:
+      context: ./whatsapp-gateway
+      dockerfile: Dockerfile
+    container_name: automio-gateway
+    restart: unless-stopped
+    env_file:
+      - ./whatsapp-gateway/.env.production
+    environment:
+      - PORT=3000
+      - BACKEND_URL=http://backend:8000
+      - GATEWAY_DATA_DIR=/app/data
+      - NODE_ENV=production
+      - REQUIRE_DISPATCH_AUTH=true
+      - NODE_OPTIONS=--max-old-space-size=512
+    volumes:
+      - gateway_data:/app/data
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - automio-network
+    depends_on:
+      backend:
+        condition: service_healthy
+    stop_grace_period: 15s
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"require('http').get('http://127.0.0.1:3000/health', (r) => process.exit(r.statusCode === 200 ? 0 : 1))\" || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "50m"
+        max-file: "5"
+    deploy:
+      resources:
+        limits:
+          cpus: '0.75'
+          memory: 700M
+        reservations:
+          memory: 250M

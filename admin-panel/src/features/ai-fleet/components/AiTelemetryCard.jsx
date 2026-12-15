@@ -18,7 +18,7 @@ export default function AiTelemetryCard({ telemetry }) {
     },
     {
       title: 'Average Inference Speed',
-      value: `${telemetry?.avg_latency_ms || 320} ms`,
+      value: telemetry?.avg_latency_ms != null ? `${telemetry.avg_latency_ms} ms` : 'No data',
       subtitle: 'Streaming response time',
       icon: Zap,
       color: '#F59E0B',
@@ -34,7 +34,7 @@ export default function AiTelemetryCard({ telemetry }) {
     },
     {
       title: 'Completion Success Rate',
-      value: `${telemetry?.success_rate || 99.4}%`,
+      value: telemetry?.success_rate != null ? `${telemetry.success_rate}%` : 'No data',
       subtitle: 'Zero-downtime candidate failover',
       icon: CheckCircle2,
       color: '#10B981',

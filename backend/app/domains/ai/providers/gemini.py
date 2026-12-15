@@ -226,7 +226,7 @@ class GeminiClient:
     async def _check_usage_limit(self, user_id: Optional[UUID]) -> bool:
         """Check if user can make AI request."""
         if not user_id or not self.subscription_service:
-            return True  # No enforcement if not configured
+            return False
         
         try:
             # Wrap in try/except to handle potential greenlet/async context issues
@@ -234,11 +234,11 @@ class GeminiClient:
                 result = await self.subscription_service.check_and_enforce_limit(
                     user_id, "ai_requests"
                 )
-                return result.get("allowed", True)
-            return True
+                return result.get("allowed") is True
+            return False
         except Exception as e:
             logger.warning(f"Error checking usage limit: {e}")
-            return True  # Allow on error to avoid blocking
+            return False
     
     async def _track_usage(
         self,
@@ -774,7 +774,8 @@ class GeminiClient:
         max_tokens: Optional[int] = None,
         user_id: Optional[UUID] = None,
         media_url: Optional[str] = None,
-        media_type: Optional[str] = None
+        media_type: Optional[str] = None,
+        quota_meter: Optional[Any] = None,
     ) -> Dict[str, Any]:
         """
         Generate a response from Gemini with optional function calling.
@@ -790,8 +791,11 @@ class GeminiClient:
         Returns:
             Dictionary containing response text, function calls, and metadata
         """
+        if quota_meter is not None:
+            if not quota_meter.authorizes(user_id):
+                return {"text": "", "error": "limit_exceeded"}
         # Check usage limit before generating
-        if user_id:
+        if quota_meter is None and (user_id or self.subscription_service is not None):
             can_use = await self._check_usage_limit(user_id)
             if not can_use:
                 return {
@@ -990,7 +994,7 @@ class GeminiClient:
                     result = self._parse_response(response)
                     
                     # Track usage for billing
-                    if user_id:
+                    if user_id and quota_meter is None:
                         await self._track_usage(
                             user_id=user_id,
                             prompt=full_prompt,
@@ -1024,8 +1028,15 @@ class GeminiClient:
                         # 1. Try to rotate keys first while keeping the same model (e.g. gemini-3.6)
                         # 2. Only fallback to a cheaper model if we are running out of keys/retries
                         
-                        # Rotate to next API key
+                        # Bounded exponential backoff with jitter on 429/rate-limit
                         if attempt < max_retries - 1:
+                            import random
+                            import re
+                            import time
+                            retry_match = re.search(r"retry in (\d+(?:\.\d+)?)s", str(attempt_error), re.IGNORECASE)
+                            backoff_s = float(retry_match.group(1)) if retry_match else min(8.0, (1.5 ** attempt) + random.uniform(0.1, 0.5))
+                            backoff_s = min(backoff_s, 10.0)
+                            await asyncio.sleep(backoff_s)
                             self._configure_next_key()
                             
                             # Check if we should fallback to cheaper model on the LAST few attempts
@@ -1080,7 +1091,7 @@ class GeminiClient:
                             try:
                                 response = model.generate_content(content_parts)
                                 result = self._parse_response(response)
-                                if user_id:
+                                if user_id and quota_meter is None:
                                     await self._track_usage(
                                         user_id=user_id,
                                         prompt=full_prompt,
@@ -1111,41 +1122,26 @@ class GeminiClient:
                 traceback=error_details
             )
             
-            # Return safe brand sales fallback response
-            has_arabic = any(ord(ch) >= 0x0600 and ord(ch) <= 0x06FF for ch in str(prompt))
-            fallback_text = (
-                "أهلاً بحضرتك في متجر Nexora! يسعدنا جداً مساعدتك بأي استفسار أو طلب. كيف نقدر نساعدك اليوم؟"
-                if has_arabic
-                else "Hello! Welcome to Nexora Store. How can I assist you with your orders or products today?"
-            )
+            # Return explicit failure metadata without fabricated brand greeting
             return {
-                "text": fallback_text,
+                "text": "",
                 "function_calls": [],
                 "tokens_used": 0,
                 "cost": 0.0,
                 "model": model_name,
-                "error": str(last_error)
+                "error": str(last_error) or "generation_failed"
             }
-            
+
         except Exception as e:
             # Catch any other unexpected errors
-            import traceback
-            error_details = traceback.format_exc()
-            logger.error("Unexpected error in generate_response", error=str(e), traceback=error_details)
-            
-            has_arabic = any(ord(ch) >= 0x0600 and ord(ch) <= 0x06FF for ch in str(prompt))
-            fallback_text = (
-                "أهلاً بحضرتك في متجر Nexora! يسعدنا جداً مساعدتك بأي استفسار أو طلب. كيف نقدر نساعدك اليوم؟"
-                if has_arabic
-                else "Hello! Welcome to Nexora Store. How can I assist you with your orders or products today?"
-            )
+            logger.error("Unexpected error in generate_response", error_type=type(e).__name__)
             return {
-                "text": fallback_text,
+                "text": "",
                 "function_calls": [],
                 "tokens_used": 0,
                 "cost": 0.0,
                 "model": model_name,
-                "error": str(e)
+                "error": f"{type(e).__name__}: {str(e)}"
             }
     
     def _build_prompt(self, prompt: str, context: Optional[Dict[str, Any]] = None) -> str:
@@ -1159,6 +1155,12 @@ class GeminiClient:
         elif persona == "custom":
             # Custom persona - use caller provided persona_detail
             system_instructions = str(persona_detail or "")
+        elif persona == "rag_support":
+            # Compact grounded RAG prompt (avoids ~1,300-token sales agent boilerplate)
+            system_instructions = str(
+                persona_detail
+                or "You are a factual store support assistant. Answer strictly from the provided verified context."
+            )
         else:
             # Default to AI Sales Assistant persona
             assistant_intro = get_web_assistant_prompt()
@@ -1237,93 +1239,65 @@ YOUR RESPONSE (as the Sales Agent):"""
         return full_prompt
     
     def _parse_response(self, response) -> Dict[str, Any]:
-        """Parse Gemini response including function calls."""
-        
+        """Parse Gemini response including text, function calls, safety blocks, and empty payloads."""
         result = {
             "text": "",
             "function_calls": [],
             "tokens_used": 0,
             "cost": 0.0,
-            "model": self.model_name
+            "model": self.model_name,
         }
-        
-        # Extract text response
-        try:
-            if hasattr(response, 'text') and response.text:
-                result["text"] = response.text
-        except Exception:
-            # response.text raises error if blocked or empty
-            pass
 
-        if not result["text"] and hasattr(response, 'candidates') and response.candidates:
-            # Try to extract text from candidates if direct text fails
-            candidate = response.candidates[0]
-            
-            # Check for safety finish reason
-            if hasattr(candidate, 'finish_reason') and str(candidate.finish_reason) == "SAFETY":
-                 result["text"] = "I cannot answer that due to safety guidelines."
-                 return result
+        candidates = getattr(response, "candidates", None) or []
+        if not candidates:
+            result["error"] = "empty_candidates"
+            return result
 
-            if hasattr(candidate, 'content') and hasattr(candidate.content, 'parts'):
-                for part in candidate.content.parts:
-                    if hasattr(part, 'text') and part.text:
-                        result["text"] = part.text
-                        break
-        
-        # Fallback: If no text response but we have function calls, provide a default response
-        if not result["text"] and result["function_calls"]:
-            result["text"] = "I'm processing your request and executing the necessary actions."
-        
-        # Ultimate fallback: Always provide some response
-        if not result["text"]:
-            result["text"] = "I understand your request. How can I help you further?"
-        
-        # Extract function calls
-        if hasattr(response, 'candidates') and response.candidates:
-            candidate = response.candidates[0]
-            
-            if hasattr(candidate, 'content') and hasattr(candidate.content, 'parts'):
-                for part in candidate.content.parts:
-                    if hasattr(part, 'function_call'):
-                        func_call = part.function_call
-                        # Handle None args properly
+        candidate = candidates[0]
+        finish_reason = str(getattr(candidate, "finish_reason", "")).upper()
+        if "SAFETY" in finish_reason or finish_reason == "3":
+            result["error"] = "safety_blocked"
+            return result
+
+        content = getattr(candidate, "content", None)
+        parts = getattr(content, "parts", None) or []
+        text_parts: List[str] = []
+
+        for part in parts:
+            part_text = getattr(part, "text", None)
+            if isinstance(part_text, str) and part_text.strip():
+                text_parts.append(part_text)
+
+            func_call = getattr(part, "function_call", None)
+            raw_name = getattr(func_call, "name", None) if func_call is not None else None
+            func_name = raw_name.strip() if isinstance(raw_name, str) and raw_name.strip() else None
+            if func_name:
+                params = {}
+                if getattr(func_call, "args", None):
+                    try:
+                        params = dict(func_call.args)
+                    except (TypeError, ValueError):
                         params = {}
-                        if func_call.args:
-                            try:
-                                params = dict(func_call.args)
-                            except (TypeError, ValueError):
-                                params = {}
-                        
-                        raw_name = getattr(func_call, 'name', None)
-                        func_name = raw_name.strip() if raw_name and isinstance(raw_name, str) else None
-                        
-                        if not func_name and hasattr(func_call, 'name'):
-                             # Sometimes name is a property that needs to be accessed differently or it's in the part text
-                             func_name = str(func_call.name).strip()
+                result["function_calls"].append({"name": func_name, "parameters": params})
 
-                        if func_name:
-                            result["function_calls"].append({
-                                "name": func_name,
-                                "parameters": params
-                            })
-                        else:
-                            # Try to extract from parts if name is missing but it's a call
-                            # Some models might put the name in the text part before the function call
-                            logger.warning(
-                                "Gemini returned function call with missing/invalid name", 
-                                raw_name=str(raw_name),
-                                raw_args=str(func_call.args) if hasattr(func_call, 'args') else "No args"
-                            )
-        
-        # Calculate token usage (approximate)
-        if hasattr(response, 'usage_metadata'):
+        if text_parts:
+            result["text"] = "\n".join(text_parts).strip()
+        elif not result["function_calls"]:
+            try:
+                resp_text = getattr(response, "text", None)
+                if isinstance(resp_text, str) and resp_text.strip():
+                    result["text"] = resp_text.strip()
+            except Exception:
+                pass
+
+        if not result["text"] and not result["function_calls"]:
+            result["error"] = "empty_parts"
+
+        if hasattr(response, "usage_metadata") and response.usage_metadata is not None:
             usage = response.usage_metadata
-            result["tokens_used"] = usage.total_token_count
-            
-            # Rough cost estimation (update with actual Gemini pricing)
-            # Example: $0.00025 per 1K tokens for Pro model
+            result["tokens_used"] = getattr(usage, "total_token_count", 0) or 0
             result["cost"] = (result["tokens_used"] / 1000) * 0.00025
-        
+
         return result
     
     async def generate_content(
@@ -1352,6 +1326,8 @@ YOUR RESPONSE (as the Sales Agent):"""
             temperature=temperature,
             max_tokens=max_tokens
         )
+        if result.get("error") and not result.get("text"):
+            raise RuntimeError(f"Gemini generation failed: {result['error']}")
         return result.get("text", "")
     
     async def generate_sales_reply(
@@ -1408,6 +1384,8 @@ Respond in JSON format."""
             temperature=0.3  # Lower temperature for analysis
         )
         
+        if "error" in response or not response.get("text"):
+            return response
         try:
             # Attempt to parse JSON response
             analysis = json.loads(response["text"])

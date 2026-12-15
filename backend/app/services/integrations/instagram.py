@@ -5,6 +5,7 @@ Uses Instagram Graph API.
 
 from typing import Dict, Any, Optional, List
 import aiohttp
+from app.services.integrations.meta_delivery import read_delivery, unknown
 import structlog
 from uuid import UUID
 
@@ -47,6 +48,10 @@ class InstagramClient:
             messaging_type: RESPONSE, MESSAGE_TAG, or HUMAN_AGENT
             tag: Required if messaging_type is MESSAGE_TAG
         """
+        from app.services.emergency_stop import is_emergency_stop_active
+        if await is_emergency_stop_active():
+            return {"status": "error", "message": "global_emergency_stop_active"}
+
         message_data = {"text": message}
         if quick_replies:
             message_data["quick_replies"] = [
@@ -72,61 +77,21 @@ class InstagramClient:
         }
         
         candidate_urls = [f"{self.api_base}/{self.page_id}/messages", f"{self.api_base}/me/messages"]
-        last_error = ""
-
+        attempts = [payload]
+        if quick_replies:
+            attempts.append({"recipient": {"id": str(customer_id)}, "message": {"text": message},
+                             "messaging_type": messaging_type})
         try:
-            timeout = aiohttp.ClientTimeout(total=15)
-            async with aiohttp.ClientSession(timeout=timeout) as session:
-                for target_url in candidate_urls:
-                    async with session.post(target_url, json=payload, headers=headers) as response:
-                        if response.status == 200:
-                            data = await response.json()
-                            logger.info(
-                                "Instagram message sent",
-                                customer_id=str(customer_id),
-                                message_id=data.get("message_id"),
-                                type=messaging_type
-                            )
-                            return {
-                                "status": "success",
-                                "id": data.get("message_id"),
-                                "platform": "instagram"
-                            }
-                        last_error = await response.text()
-                        logger.warning(
-                            "Instagram send attempt failed",
-                            url=target_url,
-                            status=response.status,
-                            error=last_error
-                        )
-
-                # If failed and quick_replies were included, retry once with clean text
-                if quick_replies:
-                    clean_payload = {
-                        "recipient": {"id": str(customer_id)},
-                        "message": {"text": message},
-                        "messaging_type": messaging_type
-                    }
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as session:
+                for body in attempts:
                     for target_url in candidate_urls:
-                        async with session.post(target_url, json=clean_payload, headers=headers) as retry_resp:
-                            if retry_resp.status == 200:
-                                retry_data = await retry_resp.json()
-                                logger.info("Instagram fallback text-only message sent successfully")
-                                return {
-                                    "status": "success",
-                                    "id": retry_data.get("message_id"),
-                                    "platform": "instagram"
-                                }
-
-                logger.error("Instagram all send attempts failed", error=last_error)
-                return {
-                    "status": "error",
-                    "message": f"API error: {last_error}",
-                    "details": last_error
-                }
-        except Exception as e:
-            logger.error("Instagram exception during send", error=str(e))
-            return {"status": "error", "message": str(e)}
+                        async with session.post(target_url, json=body, headers=headers) as response:
+                            result = await read_delivery(response, "instagram")
+                        if result.get("http_status") not in (400, 404):
+                            return result
+                return result
+        except Exception:
+            return unknown()
 
     async def send_action(
         self,
@@ -403,18 +368,19 @@ class InstagramClient:
         """
         Reply to an Instagram comment.
         """
+        from app.services.emergency_stop import is_emergency_stop_active
+        if await is_emergency_stop_active():
+            return {"status": "error", "message": "global_emergency_stop_active"}
+
         url = f"{self.api_base}/{comment_id}/replies"
         payload = {"message": message}
         params = {"access_token": self.access_token}
         try:
             async with aiohttp.ClientSession() as session:
                 async with session.post(url, json=payload, params=params) as response:
-                    if response.status == 200:
-                        return await response.json()
-                    error_data = await response.text()
-                    return {"status": "error", "message": error_data}
-        except Exception as e:
-            return {"status": "error", "message": str(e)}
+                    return await read_delivery(response, "instagram")
+        except Exception:
+            return unknown()
 
     async def test_connection(self) -> bool:
         """Test if Instagram connection is working."""

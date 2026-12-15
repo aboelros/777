@@ -40,6 +40,10 @@ class TelegramService:
         Returns:
             Response from Telegram API
         """
+        from app.services.emergency_stop import is_emergency_stop_active
+        if await is_emergency_stop_active():
+            raise RuntimeError("global_emergency_stop_active")
+
         url = f"{self.api_url}/sendMessage"
         
         payload = {

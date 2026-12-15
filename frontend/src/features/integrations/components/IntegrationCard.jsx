@@ -21,21 +21,22 @@ export default function IntegrationCard({
   onOpenInstructions,
 }) {
   const { t } = useTranslation();
-  const isConnected = status === 'connected';
-  const isPending = status === 'pending';
-  const isError = status === 'error';
+  const isComingSoon = Boolean(integration.comingSoon || integration.unavailable);
+  const isConnected = !isComingSoon && status === 'connected';
+  const isPending = !isComingSoon && status === 'pending';
+  const isError = !isComingSoon && status === 'error';
 
-  const badgeVariant = isConnected ? 'success' : isPending ? 'warning' : isError ? 'danger' : 'default';
+  const badgeVariant = isComingSoon ? 'default' : isConnected ? 'success' : isPending ? 'warning' : isError ? 'danger' : 'default';
 
   return (
-    <GlassCard className="p-6 rounded-2xl border border-border hover:border-brand-primary/30 transition-all flex flex-col justify-between">
+    <GlassCard className={`p-6 rounded-2xl border border-border transition-all flex flex-col justify-between ${isComingSoon ? 'opacity-75' : 'hover:border-brand-primary/30'}`}>
       <div>
         <div className="flex items-start justify-between mb-4">
           <div className={`w-12 h-12 rounded-xl bg-gradient-to-br ${integration.color} flex items-center justify-center text-white shadow-sm`}>
             <integration.icon className="w-6 h-6" />
           </div>
-          <Badge variant={badgeVariant} withDot>
-            {status}
+          <Badge variant={badgeVariant} withDot={!isComingSoon}>
+            {isComingSoon ? t('integrations.unavailable') : status}
           </Badge>
         </div>
 
@@ -45,7 +46,17 @@ export default function IntegrationCard({
 
       <div className="space-y-2">
         <div className="flex gap-2">
-          {isConnected ? (
+          {isComingSoon ? (
+            <Button
+              disabled
+              variant="secondary"
+              size="sm"
+              className="w-full"
+              data-testid={`coming-soon-${integration.id}`}
+            >
+              {t('integrations.unavailable')}
+            </Button>
+          ) : isConnected ? (
             <>
               {integration.id === 'whatsapp' && (
                 <Button
@@ -105,7 +116,7 @@ export default function IntegrationCard({
           ) : (
             <Button
               onClick={() => onConnect(integration.id)}
-              disabled={isConnecting}
+              disabled={isConnecting || integration.admissionBlocked}
               variant="primary"
               size="sm"
               className="w-full"

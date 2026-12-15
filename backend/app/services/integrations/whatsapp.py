@@ -68,6 +68,10 @@ class WhatsAppService:
         Returns:
             Response from WhatsApp API
         """
+        from app.services.emergency_stop import is_emergency_stop_active
+        if await is_emergency_stop_active():
+            return {"status": "error", "message": "global_emergency_stop_active"}
+
         url = f"{self.api_url}/{self.business_id}/messages"
         
         headers = {
@@ -131,6 +135,10 @@ class WhatsAppService:
         Returns:
             Response from WhatsApp API
         """
+        from app.services.emergency_stop import is_emergency_stop_active
+        if await is_emergency_stop_active():
+            return {"status": "error", "message": "global_emergency_stop_active"}
+
         url = f"{self.api_url}/{self.business_id}/messages"
         
         headers = {
@@ -204,6 +212,10 @@ class WhatsAppService:
         Returns:
             True if successful
         """
+        from app.services.emergency_stop import is_emergency_stop_active
+        if await is_emergency_stop_active():
+            return {"status": "error", "message": "global_emergency_stop_active"}
+
         url = f"{self.api_url}/{self.business_id}/messages"
         
         headers = {

@@ -7,6 +7,7 @@ from app.db.models import Project, User, ProjectMember, ProjectRole
 from app.domains.integrations.models import Integration, IntegrationStatus
 from app.core.database import AsyncSessionLocal
 from app.core.security import create_access_token
+from tests.db_test_config import set_tenant_seed_context
 import json
 
 pytestmark = pytest.mark.asyncio
@@ -15,33 +16,49 @@ async def setup_test_data():
     async with AsyncSessionLocal() as db:
         user_a = User(id=uuid.uuid4(), email=f"a_{uuid.uuid4()}@ex.com", is_active=True, password_hash="hash")
         project_a = Project(id=uuid.uuid4(), name="Project A", owner_id=user_a.id, project_code=str(uuid.uuid4())[:8])
-        
+        await set_tenant_seed_context(db, user_id=user_a.id, project_id=project_a.id)
+        db.add(user_a)
+        await db.flush()
+        db.add(project_a)
+        await db.flush()
+
         user_b = User(id=uuid.uuid4(), email=f"b_{uuid.uuid4()}@ex.com", is_active=True, password_hash="hash")
         project_b = Project(id=uuid.uuid4(), name="Project B", owner_id=user_b.id, project_code=str(uuid.uuid4())[:8])
-        
+        await set_tenant_seed_context(db, user_id=user_b.id, project_id=project_b.id)
+        db.add(user_b)
+        await db.flush()
+        db.add(project_b)
+        await db.flush()
+
         user_c = User(id=uuid.uuid4(), email=f"c_{uuid.uuid4()}@ex.com", is_active=True, password_hash="hash")
-        
-        db.add_all([user_a, project_a, user_b, project_b, user_c])
-        await db.commit()
-        
+        await set_tenant_seed_context(db, user_id=user_c.id)
+        db.add(user_c)
+        await db.flush()
+
         # Make User C a member of Project A
+        await set_tenant_seed_context(db, user_id=user_a.id, project_id=project_a.id)
         member_c = ProjectMember(project_id=project_a.id, user_id=user_c.id, role=ProjectRole.MODERATOR)
         db.add(member_c)
-        await db.commit()
-        
+
         int_a = Integration(
+            id=uuid.uuid4(),
             project_id=project_a.id,
             provider="whatsapp",
             status=IntegrationStatus.CONNECTED,
             config={"api_key": "secret_key_a", "phone_number": "123"}
         )
+        db.add(int_a)
+        await db.flush()
+
+        await set_tenant_seed_context(db, user_id=user_b.id, project_id=project_b.id)
         int_b = Integration(
+            id=uuid.uuid4(),
             project_id=project_b.id,
             provider="telegram",
             status=IntegrationStatus.CONNECTED,
             config={"bot_token": "secret_token_b"}
         )
-        db.add_all([int_a, int_b])
+        db.add(int_b)
         await db.commit()
         
         token_a = create_access_token({"sub": str(user_a.id)})

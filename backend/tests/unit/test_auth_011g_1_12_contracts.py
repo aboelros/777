@@ -152,7 +152,7 @@ async def test_poll_and_dispatch_outbox_batch_uses_scheduler_then_per_tenant_ses
         mid = msg_a if pid == tenant_a else msg_b
         msg = SimpleNamespace(
             id=mid, project_id=pid, customer_id=uuid4(),
-            content="hi", platform="web", external_id="ext", attachments=None, content_type="text",
+            content="hi", platform="whatsapp", external_id="ext", attachments=None, content_type="text",
         )
         yield _make_mock_db(project_id=pid, scalar_val=msg)
 
@@ -168,7 +168,8 @@ async def test_poll_and_dispatch_outbox_batch_uses_scheduler_then_per_tenant_ses
          patch("app.services.dispatch_recovery.discover_and_throttle_outbox_jobs", AsyncMock(return_value=jobs)), \
          patch("app.services.dispatch_recovery.tenant_database_session", _tenant_cm), \
          patch("app.services.dispatch_recovery.claim_outbox_job", AsyncMock(side_effect=_fake_claim)), \
-         patch("app.services.dispatch_recovery.authorize_ai_dispatch", AsyncMock(return_value=(True, "l1"))), \
+          patch("app.services.dispatch_recovery.authorize_ai_dispatch", AsyncMock(return_value=(True, "l1"))), \
+          patch("app.services.integration_policy_service.is_integration_enabled", AsyncMock(return_value=True)), \
          patch("app.domains.ai.service_live_runtime.CanonicalAIRuntime", return_value=mock_rt), \
          patch("app.services.dispatch_recovery.finalize_runtime_dispatch", AsyncMock(return_value="dispatched")), \
          patch("app.services.dispatch_bridge.bridge_complete_intent", AsyncMock()), \

@@ -28,6 +28,18 @@ function deriveKey(rawKey) {
 }
 
 function getActiveKey() {
+    const envName = String(process.env.ENVIRONMENT || process.env.NODE_ENV || '').trim().toLowerCase();
+    const isStrict = envName === 'production' || envName === 'staging' || envName === 'pilot';
+    if (isStrict) {
+        const explicitKey = process.env.SESSION_ENCRYPTION_KEY;
+        if (!explicitKey || !String(explicitKey).trim()) {
+            throw new EncryptionError('SESSION_ENCRYPTION_KEY is required in staging/production', 'ERR_KEY_MISSING');
+        }
+        if (String(explicitKey).trim() === 'e122eaebe448598d1358ed432dc73a79272b7f498c71e71aba9c804378e01f1c') {
+            throw new EncryptionError('Insecure default SESSION_ENCRYPTION_KEY is forbidden in staging/production', 'ERR_INSECURE_KEY');
+        }
+        return deriveKey(explicitKey);
+    }
     const raw = process.env.SESSION_ENCRYPTION_KEY 
         || process.env.ENCRYPTION_KEY 
         || process.env.SECRET_KEY

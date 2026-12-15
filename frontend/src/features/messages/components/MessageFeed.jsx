@@ -1,11 +1,11 @@
 import React, { useRef, useEffect } from 'react';
 import PropTypes from 'prop-types';
-import { Send, Bot, Sparkles, Info } from 'lucide-react';
+import { Send, Bot, Sparkles, Info, UserCheck } from 'lucide-react';
 import Button from '@/components/ui/Button';
 import MessageItem from '@/features/messages/components/MessageItem';
 
 /**
- * MessageFeed - Center panel displaying customer chat history, AI copilot actions, and response input
+ * MessageFeed - Center panel displaying customer chat history, AI copilot actions, Human Takeover controls, and response input
  */
 export default function MessageFeed({
   conversation,
@@ -16,6 +16,9 @@ export default function MessageFeed({
   onSendMessage,
   onAIReply,
   isAISending,
+  onTakeover,
+  onReturnToAI,
+  isTakeoverPending,
   onToggleSidebar,
   t
 }) {
@@ -52,10 +55,13 @@ export default function MessageFeed({
     }
   };
 
-  const customerAvatar =
-    conversation.customer_avatar ||
-    conversation.avatar_url ||
-    (conversation.customer_name ? `https://i.pravatar.cc/150?u=${encodeURIComponent(conversation.customer_name)}` : null);
+  const customerAvatar = conversation.customer_avatar || conversation.avatar_url || null;
+  const ownershipState = conversation.ownership_state || (conversation.ai_enabled === false ? 'HUMAN_ACTIVE' : 'AI_ACTIVE');
+  const isHumanActive = ownershipState === 'HUMAN_ACTIVE' || conversation.ai_enabled === false;
+  const assignedAgent = conversation.assigned_agent_name || (isHumanActive ? 'Human Operator' : null);
+  const takeoverTime = conversation.takeover_at
+    ? new Date(conversation.takeover_at).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+    : null;
 
   return (
     <div className="h-full max-h-full w-full flex flex-col min-h-0 border border-white/10 rounded-2xl bg-[#0c1326]/85 backdrop-blur-2xl shadow-2xl relative overflow-hidden">
@@ -63,7 +69,7 @@ export default function MessageFeed({
       <div className="absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-white/25 to-transparent pointer-events-none" />
 
       {/* Top Header */}
-      <div className="p-3 sm:p-4 border-b border-white/10 flex items-center justify-between flex-shrink-0 bg-[#090e1d]/70 backdrop-blur-md z-10">
+      <div className="p-3 sm:p-4 border-b border-white/10 flex flex-wrap items-center justify-between gap-2 flex-shrink-0 bg-[#090e1d]/70 backdrop-blur-md z-10">
         <div className="flex items-center gap-3">
           <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-[var(--color-surface-hover)] border border-[var(--color-border)] flex items-center justify-center font-bold text-xs sm:text-sm text-[var(--color-text-primary)] overflow-hidden relative flex-shrink-0">
             <span className="select-none">
@@ -81,21 +87,60 @@ export default function MessageFeed({
             )}
           </div>
           <div>
-            <h3 className="font-semibold text-xs sm:text-sm text-[var(--color-text-primary)] truncate max-w-[140px] sm:max-w-[200px]">
-              {conversation.customer_name || 'Customer'}
-            </h3>
+            <div className="flex items-center gap-2">
+              <h3 className="font-semibold text-xs sm:text-sm text-[var(--color-text-primary)] truncate max-w-[140px] sm:max-w-[200px]">
+                {conversation.customer_name || 'Customer'}
+              </h3>
+              <span
+                data-testid="ownership-badge"
+                className={`px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase tracking-wide border ${
+                  isHumanActive
+                    ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                    : 'bg-sky-500/15 text-sky-300 border-sky-500/30'
+                }`}
+              >
+                {isHumanActive ? 'Human Control' : 'AI Active'}
+              </span>
+            </div>
             <p className="text-[11px] text-[var(--color-text-muted)] capitalize">
-              {conversation.channel} Channel Active
+              {conversation.channel} Channel
+              {isHumanActive && assignedAgent ? ` · Assigned: ${assignedAgent}` : ''}
+              {isHumanActive && takeoverTime ? ` · Since ${takeoverTime}` : ''}
             </p>
           </div>
         </div>
 
         <div className="flex items-center gap-2">
+          {isHumanActive ? (
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={onReturnToAI}
+              disabled={isTakeoverPending || !conversation.profile_id}
+              isLoading={isTakeoverPending}
+              leftIcon={Bot}
+              data-testid="return-to-ai-btn"
+            >
+              Return to AI
+            </Button>
+          ) : (
+            <Button
+              size="sm"
+              variant="primary"
+              onClick={onTakeover}
+              disabled={isTakeoverPending || !conversation.profile_id}
+              isLoading={isTakeoverPending}
+              leftIcon={UserCheck}
+              data-testid="human-takeover-btn"
+            >
+              Human Takeover
+            </Button>
+          )}
           <Button
             size="sm"
             variant="outline"
             onClick={onAIReply}
-            disabled={isAISending}
+            disabled={isAISending || isHumanActive}
             leftIcon={Sparkles}
           >
             AI Reply
@@ -110,6 +155,21 @@ export default function MessageFeed({
           </Button>
         </div>
       </div>
+
+      {/* Ownership Status Banner */}
+      {isHumanActive && (
+        <div
+          data-testid="takeover-banner"
+          className="px-4 py-1.5 bg-amber-500/10 border-b border-amber-500/20 text-[11px] text-amber-200 flex items-center justify-between flex-shrink-0"
+        >
+          <span>
+            AI automation is paused ({ownershipState}). {assignedAgent ? `${assignedAgent} is handling this conversation.` : 'Human operator is in control.'}
+          </span>
+          <span className="text-amber-300/80 font-mono text-[10px]">
+            v{conversation.takeover_version || 1}
+          </span>
+        </div>
+      )}
 
       {/* Message Feed History - scrollable conversation container */}
       <div
@@ -179,6 +239,9 @@ MessageFeed.propTypes = {
   onSendMessage: PropTypes.func.isRequired,
   onAIReply: PropTypes.func.isRequired,
   isAISending: PropTypes.bool,
+  onTakeover: PropTypes.func,
+  onReturnToAI: PropTypes.func,
+  isTakeoverPending: PropTypes.bool,
   onToggleSidebar: PropTypes.func.isRequired,
   t: PropTypes.func.isRequired
 };

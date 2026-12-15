@@ -103,7 +103,7 @@ services:
     name: ai-sales-bot-redis
     region: oregon
     plan: free
-    maxmemoryPolicy: allkeys-lru
+    maxmemoryPolicy: noeviction
     ipAllowList: []
 
   # ─────────────────────────────────────────────

@@ -3,6 +3,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Share2, Globe, Eye, MessageSquare, Wifi } from 'lucide-react';
 import { toast } from 'sonner';
 import api from '@/services/api';
+import useChannelCapabilities from '@/features/integrations/useChannelCapabilities';
 import { useProjectStore } from '@/store/projectStore';
 import { useTranslation } from '@/lib/translations';
 import { NoProjectState } from '@/components/ui/EmptyState';
@@ -16,6 +17,7 @@ import PostDetailDrawer from '@/components/PostDetailDrawer';
 export default function SocialMedia() {
   const queryClient = useQueryClient();
   const { currentProject } = useProjectStore();
+  const channels = useChannelCapabilities(currentProject?.id);
   const { t } = useTranslation();
   const [activeTab, setActiveTab] = useState('integrations');
   const [selectedPost, setSelectedPost] = useState(null);
@@ -31,9 +33,9 @@ export default function SocialMedia() {
     const all = integrationsData || [];
     const list = Array.isArray(all) ? all : (all.integrations || all.data || []);
     return list.filter((i) =>
-      ['facebook', 'instagram', 'whatsapp', 'tiktok', 'telegram', 'discord'].includes(i.provider)
+      channels.includes(i.provider)
     );
-  }, [integrationsData]);
+  }, [integrationsData, channels]);
 
   const connectedIntegrations = socialIntegrations.filter((i) => i.status === 'connected');
 

@@ -1,6 +1,7 @@
 from typing import List, Dict, Any, Optional
 from uuid import UUID
 from fastapi import HTTPException, status
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy import func
 import structlog
 
@@ -26,7 +27,9 @@ class IntegrationService:
     def __init__(self, uow: UnitOfWork):
         self.uow = uow
 
-    async def connect_integration(self, context: TenantContext, integration_data: IntegrationConnect) -> Integration:
+    async def connect_integration(
+        self, context: TenantContext, integration_data: IntegrationConnect, *, for_verification: bool = False
+    ) -> Integration:
         async with self.uow as uow:
             proj_uuid = context.project_id
             
@@ -58,7 +61,9 @@ class IntegrationService:
                     raise HTTPException(status_code=400, detail="API key is required in config")
                     
             repo = IntegrationRepository(uow.session)
-            existing = await repo.get_by_provider(proj_uuid, provider)
+            from app.domains.integrations.admission import admit_connection, bind_after_commit, unavailable
+            from app.domains.integrations.verification import take_snapshot
+            existing = await admit_connection(uow.session, context, provider)
             
             if existing:
                 if provider == "whatsapp" and config_payload.get("whatsapp_provider") in ("go_whatsapp", "baileys", "wa_gateway"):
@@ -96,8 +101,16 @@ class IntegrationService:
                 )
                 repo.add(integration)
                 
-            await uow.commit()
-            await uow.session.refresh(integration)
+            try:
+                integration.error_message = None
+                if for_verification:
+                    integration = await take_snapshot(uow.session, integration)
+                await uow.commit()
+                if not for_verification:
+                    await bind_after_commit(uow.session, context)
+                    await uow.session.refresh(integration)
+            except SQLAlchemyError as exc:
+                raise unavailable() from exc
             return integration
 
     async def list_integrations(self, context: TenantContext) -> List[Integration]:

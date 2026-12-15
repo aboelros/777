@@ -18,6 +18,7 @@ from app.api.v1.reports import (
 )
 from app.core.context import TenantContext
 from app.core.database import AsyncSessionLocal
+from tests.db_test_config import set_tenant_seed_context
 from app.core.uow import UnitOfWork
 from app.db.models import Project, User
 from app.domains.analytics.models import APILog, Report
@@ -59,8 +60,6 @@ async def setup_test_analytics_environment():
         cust_b = CustomerProfile(
             id=uuid4(), project_id=proj_b.id, customer_id=f"cb-{uuid4()}", name="Bob B"
         )
-        db.add_all([user_a, user_b, proj_a, proj_b, cust_a, cust_b])
-        await db.flush()
 
         order_a = Order(
             id=uuid4(),
@@ -86,7 +85,6 @@ async def setup_test_analytics_environment():
             items=[{"sku": "SKU-B", "qty": 10}],
             order_date=now,
         )
-        db.add_all([order_a, order_b])
 
         msg_a = Message(
             id=uuid4(),
@@ -112,7 +110,6 @@ async def setup_test_analytics_environment():
             extra_data={"is_escalation": True, "response_time": 5.0, "ai_generated": True},
             created_at=now,
         )
-        db.add_all([msg_a, msg_b])
 
         int_fb_a = Integration(
             id=uuid4(),
@@ -154,7 +151,6 @@ async def setup_test_analytics_environment():
                 "access_token": "TOP-SECRET-IG-TOKEN-B",
             },
         )
-        db.add_all([int_fb_a, int_ig_a, int_fb_b, int_ig_b])
 
         rep_a = Report(
             id=uuid4(),
@@ -174,7 +170,6 @@ async def setup_test_analytics_environment():
             start_date=now - timedelta(days=7),
             end_date=now,
         )
-        db.add_all([rep_a, rep_b])
 
         log_a = APILog(
             project_id=proj_a.id,
@@ -188,7 +183,25 @@ async def setup_test_analytics_environment():
             endpoint="/v1/models/gemini:generateContent",
             status_code=200,
         )
-        db.add_all([log_a, log_b])
+
+        await set_tenant_seed_context(db, user_id=user_a.id, project_id=proj_a.id)
+        db.add(user_a)
+        await db.flush()
+        db.add(proj_a)
+        await db.flush()
+        db.add(cust_a)
+        await db.flush()
+        db.add_all([order_a, msg_a, int_fb_a, int_ig_a, rep_a, log_a])
+        await db.flush()
+
+        await set_tenant_seed_context(db, user_id=user_b.id, project_id=proj_b.id)
+        db.add(user_b)
+        await db.flush()
+        db.add(proj_b)
+        await db.flush()
+        db.add(cust_b)
+        await db.flush()
+        db.add_all([order_b, msg_b, int_fb_b, int_ig_b, rep_b, log_b])
         await db.flush()
         log_a_id = log_a.id
         log_b_id = log_b.id

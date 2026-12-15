@@ -18,6 +18,7 @@ from app.domains.integrations.models import Integration, IntegrationStatus
 from pydantic import BaseModel
 from app.domains.integrations.schemas import IntegrationConnect, IntegrationUpdate, IntegrationResponse, TelegramSettings, WhatsAppSettings, InstagramSettings, FacebookSettings
 from app.domains.integrations.service import IntegrationService
+from app.domains.integrations.verification import take_snapshot, finish_verification
 from app.domains.integrations.oauth_state_service import OAuthStateService
 from app.core.uow import UnitOfWork
 # WhatsApp Business API (official Meta API)
@@ -67,7 +68,15 @@ async def connect_integration(
     
     The config object should contain provider-specific credentials.
     """
-    integration = await service.connect_integration(context, integration_data)
+    provider_val = (
+        integration_data.provider.value
+        if hasattr(integration_data.provider, "value")
+        else str(integration_data.provider)
+    ).lower()
+    from app.services.integration_policy_service import require_integration_enabled
+    await require_integration_enabled(db, context.project_id, provider_val)
+
+    integration = await service.connect_integration(context, integration_data, for_verification=True)
     
     logger.info(
         "Integration saved, starting verification",
@@ -76,22 +85,20 @@ async def connect_integration(
         has_api_key="api_key" in integration.config if integration.config else False
     )
     
-    # Verify and setup integration
+    saved, _ = await _verify_snapshot(db, context, integration)
+    return saved
+
+
+async def _verify_snapshot(db, context, integration):
+    # Admission (or manual retry) has committed. No lock spans provider I/O.
     try:
-        await _verify_and_setup_integration(integration, db)
-        logger.info("Integration verification successful", integration_id=str(integration.id))
-    except Exception as e:
-        logger.error("Integration verification failed", error=str(e), integration_id=str(integration.id))
-        # Keep as pending - user can retry verification
-    
-    # Fresh query to return the integration
-    result = await db.execute(
-        select(Integration)
-        .where(Integration.id == integration.id)
-    )
-    final_integration = result.scalar_one()
-    
-    return final_integration
+        await _verify_and_setup_integration(integration)
+    except Exception as exc:
+        logger.warning("Integration verification incomplete",
+                       integration_id=str(integration.id), failure=type(exc).__name__)
+        return await finish_verification(db, context, integration, failed=True), False
+    saved = await finish_verification(db, context, integration)
+    return saved, saved.status == IntegrationStatus.CONNECTED
 
 
 @router.post("/{project_id}/test-data")
@@ -112,6 +119,28 @@ async def test_integration_data(
         "api_key_length": len(integration_data.config.get("api_key", "")) if integration_data.config else 0,
         "project_id": str(project_id)
     }
+
+
+@router.get("/{project_id}/capabilities")
+async def channel_capabilities(
+    project_id: UUID,
+    context: TenantContext = Depends(get_tenant_context),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Expose usable channels without disclosing connection or policy records."""
+    from app.services.integration_policy_service import SUPPORTED_PROVIDERS, is_integration_enabled
+    from app.domains.integrations.admission import capacity
+    info = await capacity(db, context.project_id)
+    channels = [p for p in SUPPORTED_PROVIDERS
+                if await is_integration_enabled(db, context.project_id, p)]
+    connectable = channels
+    if info and not info["can_connect"]:
+        connectable = []
+        if info["reason"] == "integration_limit_reached":
+            existing = set((await db.scalars(select(Integration.provider).where(
+                Integration.project_id == context.project_id))).all())
+            connectable = [p for p in channels if p in existing]
+    return {"integration_capacity": info, "channels": channels, "connectable": connectable}
 
 
 @router.get("/{project_id}", response_model=List[IntegrationResponse])
@@ -163,6 +192,8 @@ async def create_whatsapp_session(
     context: TenantContext = Depends(get_tenant_context),
     db: AsyncSession = Depends(get_db)
 ) -> Any:
+    from app.services.integration_policy_service import require_integration_enabled
+    await require_integration_enabled(db, context.project_id, "whatsapp")
     integration = await _get_whatsapp_integration(db, project_id, integration_id)
     result = await ensure_linked_device_session(db, integration, metadata=metadata)
     return result
@@ -176,6 +207,8 @@ async def get_whatsapp_session_status(
     context: TenantContext = Depends(get_tenant_context),
     db: AsyncSession = Depends(get_db)
 ) -> Any:
+    from app.services.integration_policy_service import require_integration_enabled
+    await require_integration_enabled(db, context.project_id, "whatsapp")
     integration = await _get_whatsapp_integration(db, project_id, integration_id)
     return await sync_linked_device_session(db, integration, session_id)
 
@@ -188,6 +221,7 @@ async def close_whatsapp_session(
     context: TenantContext = Depends(get_tenant_context),
     db: AsyncSession = Depends(get_db)
 ) -> Any:
+    # Disconnection/cleanup remains permitted even when an integration is disabled.
     integration = await _get_whatsapp_integration(db, project_id, integration_id)
     return await close_linked_device_session(db, integration, session_id)
 
@@ -198,11 +232,31 @@ async def update_integration(
     integration_id: UUID,
     integration_data: IntegrationUpdate,
     context: TenantContext = Depends(get_tenant_context),
+    db: AsyncSession = Depends(get_db),
     service: IntegrationService = Depends(get_integration_service)
 ) -> Any:
     """
     Update an integration's configuration or status.
     """
+    from app.services.integration_policy_service import require_integration_enabled
+    if getattr(integration_data, "tiktok_settings", None) is not None:
+        await require_integration_enabled(db, context.project_id, "tiktok")
+    if getattr(integration_data, "discord_settings", None) is not None:
+        await require_integration_enabled(db, context.project_id, "discord")
+
+    # Enforce policy for the target integration's provider unless performing a pure disconnect
+    existing = await service.get_integration(context, str(integration_id))
+    if existing is not None:
+        is_pure_disconnect = (
+            getattr(integration_data, "status", None) == IntegrationStatus.DISCONNECTED
+            and getattr(integration_data, "config", None) is None
+            and getattr(integration_data, "tiktok_settings", None) is None
+            and getattr(integration_data, "discord_settings", None) is None
+            and getattr(integration_data, "is_active", None) is not True
+        )
+        if not is_pure_disconnect:
+            await require_integration_enabled(db, context.project_id, existing.provider)
+
     try:
         return await service.update_integration(context, str(integration_id), integration_data)
     except HTTPException:
@@ -262,10 +316,11 @@ async def sync_integration(
     integration = result.scalar_one_or_none()
     
     if not integration:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Integration not found"
-        )
+        raise HTTPException(status_code=404, detail="Integration not found")
+
+    prov = integration.provider.value if hasattr(integration.provider, "value") else str(integration.provider)
+    from app.services.integration_policy_service import require_integration_enabled
+    await require_integration_enabled(db, context.project_id, prov)
     
     if integration.status != IntegrationStatus.CONNECTED:
         raise HTTPException(
@@ -348,50 +403,34 @@ async def verify_integration(
     """
     Manually verify and setup integration.
     """
-    # Verify project access
-    
-    # Get integration
-    result = await db.execute(
-        select(Integration)
-        .where(Integration.id == integration_id)
-        .where(Integration.project_id == project_id)
-    )
-    integration = result.scalar_one_or_none()
-    
-    if not integration:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Integration not found"
-        )
-    
-    logger.info(
-        "Starting manual verification",
-        integration_id=str(integration_id),
-        provider=integration.provider,
-        config_keys=list(integration.config.keys()) if integration.config else []
-    )
-    
+    from sqlalchemy.exc import SQLAlchemyError
+    from app.domains.integrations.admission import unavailable
+    from app.services.integration_policy_service import require_integration_enabled
+
     try:
-        await _verify_and_setup_integration(integration, db)
-        logger.info("Manual verification successful", integration_id=str(integration_id))
-        # Get updated extra data
-        extra = integration.extra_data or {}
-        qr_code = extra.get("qr_code") or extra.get("automation", {}).get("qr_code")
-        
-        return {
-            "status": "success",
-            "message": f"{integration.provider} integration verified successfully",
-            "integration_status": integration.status.value,
-            "qr_code": qr_code,
-            "session_id": extra.get("session_id")
-        }
-    except Exception as e:
-        logger.error("Manual verification failed", error=str(e), integration_id=str(integration_id))
-        return {
-            "status": "error", 
-            "message": str(e),
-            "integration_status": integration.status.value
-        }
+        integration = (await db.execute(select(Integration).where(
+            Integration.id == integration_id, Integration.project_id == context.project_id
+        ).with_for_update().execution_options(populate_existing=True))).scalar_one_or_none()
+        if integration is None:
+            raise HTTPException(404, detail="Integration not found")
+        await require_integration_enabled(db, context.project_id, integration.provider)
+        # Starting another manual attempt supersedes earlier in-flight attempts.
+        integration.updated_at = func.clock_timestamp()
+        snapshot = await take_snapshot(db, integration)
+        await db.commit()
+    except SQLAlchemyError as exc:
+        await db.rollback()
+        raise unavailable() from exc
+
+    saved, verified = await _verify_snapshot(db, context, snapshot)
+    extra = saved.extra_data or {}
+    outcome = "success" if verified else "pending" if saved.status == IntegrationStatus.PENDING else "error"
+    return {
+        "status": outcome,
+        "integration_status": saved.status.value,
+        "qr_code": extra.get("qr_code") or extra.get("automation", {}).get("qr_code"),
+        "session_id": extra.get("session_id"),
+    }
 
 
 @router.get("/{project_id}/{integration_id}/debug")
@@ -415,10 +454,11 @@ async def debug_integration(
     integration = result.scalar_one_or_none()
     
     if not integration:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Integration not found"
-        )
+        raise HTTPException(status_code=404, detail="Integration not found")
+
+    prov = integration.provider.value if hasattr(integration.provider, "value") else str(integration.provider)
+    from app.services.integration_policy_service import require_integration_enabled
+    await require_integration_enabled(db, context.project_id, prov)
     
     return {
         "id": str(integration.id),
@@ -515,27 +555,16 @@ def _serialize_integration(integration: Integration) -> IntegrationResponse:
     masked_config = _mask_sensitive_config(response.config, integration.provider)
     return response.model_copy(update={"config": masked_config})
 
-async def _verify_and_setup_integration(integration: Integration, db: AsyncSession):
-    """Verify integration connection and setup webhooks."""
-    if integration.provider == "telegram":
-        await _setup_telegram_integration(integration, db)
-    elif integration.provider == "whatsapp":
-        await _setup_whatsapp_integration(integration, db)
-    elif integration.provider == "shopify":
-        await _setup_shopify_integration(integration, db)
+async def _verify_and_setup_integration(integration: Integration):
+    """Closed Beta setup adapters only mutate a detached snapshot."""
+    if integration.provider == "whatsapp":
+        await _setup_whatsapp_integration(integration)
     elif integration.provider == "instagram":
-        await _setup_instagram_integration(integration, db)
+        await _setup_instagram_integration(integration)
     elif integration.provider == "facebook":
-        await _setup_facebook_integration(integration, db)
-    elif integration.provider == "tiktok":
-        await _setup_tiktok_integration(integration, db)
-    elif integration.provider == "discord":
-        await _setup_discord_integration(integration, db)
+        await _setup_facebook_integration(integration)
     else:
-        # For unsupported providers, just mark as connected for now
-        integration.status = IntegrationStatus.CONNECTED
-        await db.commit()
-        logger.info(f"Integration {integration.provider} marked as connected (no verification implemented)")
+        raise ValueError("Unsupported Closed Beta integration")
 
 
 async def _setup_telegram_integration(integration: Integration, db: AsyncSession):
@@ -578,28 +607,55 @@ async def _setup_telegram_integration(integration: Integration, db: AsyncSession
             if not bot_info.get("ok"):
                 raise ValueError("Invalid Telegram bot token")
             
-            # Setup webhook
+            # Setup webhook with a per-integration secret_token (never persisted in plaintext)
+            from app.services.telegram_webhook_security import (
+                generate_telegram_secret_token,
+                hash_telegram_secret,
+            )
+
+            secret_token = generate_telegram_secret_token()
+            secret_hash = hash_telegram_secret(secret_token)
             webhook_url = f"{settings.API_BASE_URL}/api/v1/webhooks/telegram/{integration.project_id}"
             webhook_response = await client.post(
                 f"https://api.telegram.org/bot{bot_token}/setWebhook",
-                json={"url": webhook_url}
+                json={"url": webhook_url, "secret_token": secret_token}
             )
             webhook_response.raise_for_status()
             webhook_result = webhook_response.json()
-            
+
             if webhook_result.get("ok"):
-                # Update integration status to connected
+                bot_result = bot_info.get("result", {})
+                cfg = dict(integration.config or {})
+                cfg["webhook_secret_hash"] = secret_hash
+                if bot_result.get("username"):
+                    cfg["bot_username"] = str(bot_result["username"]).strip().lower()
+                integration.config = cfg
                 integration.status = IntegrationStatus.CONNECTED
                 integration.extra_data = {
-                    "bot_info": bot_info.get("result", {}),
-                    "webhook_url": webhook_url
+                    "bot_info": bot_result,
+                    "webhook_url": webhook_url,
+                    "webhook_secret_configured": True,
                 }
-                await db.commit()
-                
+                try:
+                    await db.commit()
+                except Exception:
+                    await db.rollback()
+                    try:
+                        await client.post(
+                            f"https://api.telegram.org/bot{bot_token}/deleteWebhook",
+                            json={"drop_pending_updates": False},
+                        )
+                    except Exception:
+                        logger.warning(
+                            "Failed compensating deleteWebhook after DB commit failure",
+                            integration_id=str(integration.id),
+                        )
+                    raise
+
                 logger.info(
                     "Telegram integration verified and webhook set",
                     integration_id=str(integration.id),
-                    bot_username=bot_info.get("result", {}).get("username")
+                    bot_username=bot_result.get("username")
                 )
             else:
                 raise ValueError("Failed to set Telegram webhook")
@@ -611,7 +667,7 @@ async def _setup_telegram_integration(integration: Integration, db: AsyncSession
             raise
 
 
-async def _setup_whatsapp_integration(integration: Integration, db: AsyncSession):
+async def _setup_whatsapp_integration(integration: Integration):
     """
     Setup WhatsApp integration.
     
@@ -621,6 +677,7 @@ async def _setup_whatsapp_integration(integration: Integration, db: AsyncSession
     """
     from app.core.config import settings
     
+    integration.error_message = None
     # Get provider type from config
     whatsapp_provider = (integration.config or {}).get("whatsapp_provider", "business_api")
     
@@ -637,7 +694,6 @@ async def _setup_whatsapp_integration(integration: Integration, db: AsyncSession
             "last_status": "pending"
         }
         integration.status = IntegrationStatus.PENDING
-        await db.commit()
         
         logger.info(
             "WhatsApp Baileys gateway integration setup",
@@ -683,7 +739,6 @@ async def _setup_whatsapp_integration(integration: Integration, db: AsyncSession
             status="connected"
         )
     
-    await db.commit()
 
 
 async def _get_whatsapp_integration(
@@ -774,7 +829,7 @@ async def _setup_shopify_integration(integration: Integration, db: AsyncSession)
         raise ValueError(f"Invalid Shopify credentials: {str(e)}")
 
 
-async def _setup_instagram_integration(integration: Integration, db: AsyncSession):
+async def _setup_instagram_integration(integration: Integration):
     """Setup Instagram integration."""
     access_token = integration.config.get("api_key")
     page_id = integration.config.get("page_id")
@@ -788,7 +843,6 @@ async def _setup_instagram_integration(integration: Integration, db: AsyncSessio
     
     # Store all necessary IDs for webhook handling — encrypt token at rest
     from app.core.security import encrypt_pii
-    integration.status = IntegrationStatus.CONNECTED
     integration.extra_data = {
         "setup_method": "oauth",
         "page_id": page_id,
@@ -796,24 +850,10 @@ async def _setup_instagram_integration(integration: Integration, db: AsyncSessio
         "access_token": encrypt_pii(access_token),  # Encrypted at rest
     }
     
-    # NEW: Automatically subscribe app to events
-    try:
-        from app.services.integrations.facebook import FacebookClient
-        client = FacebookClient({
-            "page_id": page_id,
-            "access_token": access_token
-        })
-        await client.subscribe_app()
-        if ig_id:
-            await client.subscribe_instagram_account(ig_id)
-        logger.info("Automatically subscribed Meta App to Instagram and Page events")
-    except Exception as e:
-        logger.error("Failed auto-subscription during Instagram setup", error=str(e))
-
-    await db.commit()
+    await _subscribe_meta(integration, page_id, access_token, ig_id)
 
 
-async def _setup_facebook_integration(integration: Integration, db: AsyncSession):
+async def _setup_facebook_integration(integration: Integration):
     """Setup Facebook integration."""
     access_token = integration.config.get("api_key")
     page_id = integration.config.get("page_id")
@@ -826,26 +866,27 @@ async def _setup_facebook_integration(integration: Integration, db: AsyncSession
     
     # Store all necessary IDs for webhook handling — encrypt token at rest
     from app.core.security import encrypt_pii
-    integration.status = IntegrationStatus.CONNECTED
     integration.extra_data = {
         "setup_method": "oauth",
         "page_id": page_id,
         "access_token": encrypt_pii(access_token),  # Encrypted at rest
     }
 
-    # NEW: Automatically subscribe app to events
-    try:
-        from app.services.integrations.facebook import FacebookClient
-        client = FacebookClient({
-            "page_id": page_id,
-            "access_token": access_token
-        })
-        await client.subscribe_app()
-        logger.info("Automatically subscribed Meta App to Facebook Page events")
-    except Exception as e:
-        logger.error("Failed auto-subscription during Facebook setup", error=str(e))
+    await _subscribe_meta(integration, page_id, access_token)
 
-    await db.commit()
+
+async def _subscribe_meta(integration, page_id, access_token, ig_id=None):
+    from app.services.integrations.facebook import FacebookClient
+    client = FacebookClient({"page_id": page_id, "access_token": access_token})
+    result = await client.subscribe_app()
+    if result.get("success") is True and ig_id:
+        result = await client.subscribe_instagram_account(ig_id)
+    if result.get("success") is True:
+        integration.status = IntegrationStatus.CONNECTED
+        integration.error_message = None
+    else:
+        integration.status = IntegrationStatus.ERROR
+        integration.error_message = "integration_verification_failed"
 
 
 async def _setup_tiktok_integration(integration: Integration, db: AsyncSession):
@@ -930,6 +971,9 @@ async def start_wa_gateway_session(
     """
     Start WA-Gateway session and return QR code URL.
     """
+    from app.services.integration_policy_service import require_integration_enabled
+    await require_integration_enabled(db, context.project_id, "whatsapp")
+
     from app.api.v1.whatsapp_session_helpers import get_whatsapp_integration, ensure_linked_device_session
 
     try:
@@ -959,6 +1003,9 @@ async def get_wa_gateway_qr(
     """
     Get QR code URL for WA-Gateway session.
     """
+    from app.services.integration_policy_service import require_integration_enabled
+    await require_integration_enabled(db, context.project_id, "whatsapp")
+
     from app.api.v1.whatsapp_session_helpers import (
         get_whatsapp_integration,
         sync_linked_device_session,
@@ -1095,14 +1142,41 @@ async def logout_wa_gateway_session(
 # Meta (Facebook) OAuth Endpoints
 # ============================================================================
 
+async def _require_meta_oauth_enabled(
+    db: AsyncSession,
+    project_id: UUID,
+    requested_provider: Optional[str] = None,
+) -> set[str]:
+    """Enforce Meta OAuth policy without blocking Instagram/WhatsApp when only Facebook is off."""
+    from app.services.integration_policy_service import (
+        is_integration_enabled,
+        require_integration_enabled,
+    )
+
+    if requested_provider in ("facebook", "instagram", "whatsapp"):
+        await require_integration_enabled(db, project_id, requested_provider)
+        return {requested_provider}
+
+    enabled: set[str] = set()
+    for prov in ("facebook", "instagram", "whatsapp"):
+        if await is_integration_enabled(db, project_id, prov):
+            enabled.add(prov)
+
+    if not enabled:
+        await require_integration_enabled(db, project_id, requested_provider or "facebook")
+    return enabled
+
+
 @router.get("/{project_id}/meta/auth-url")
 async def get_meta_auth_url(
     project_id: UUID,
     redirect_uri: str,
+    provider: Optional[str] = None,
     context: TenantContext = Depends(get_tenant_context),
     db: AsyncSession = Depends(get_db)
 ) -> Dict[str, str]:
     """Get Facebook Login URL for OAuth flow."""
+    await _require_meta_oauth_enabled(db, context.project_id, provider)
     
     logger.info("Checking Meta Config", 
         app_id_set=bool(settings.FACEBOOK_APP_ID), 
@@ -1187,6 +1261,13 @@ async def handle_meta_callback(
     if oauth_state.project_id != context.project_id or oauth_state.user_id != context.user_id:
         raise HTTPException(status_code=400, detail="OAuth state does not match current user/project")
 
+    meta_req_provider = (
+        payload.provider if payload.provider in ("instagram", "whatsapp") else None
+    )
+    enabled_meta_providers = await _require_meta_oauth_enabled(
+        db, context.project_id, meta_req_provider
+    )
+
     if not settings.FACEBOOK_APP_ID or not settings.FACEBOOK_APP_SECRET:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -1212,18 +1293,30 @@ async def handle_meta_callback(
         long_lived_token = long_lived_data.get("access_token") or access_token
         
         # 3. Get User Pages/Accounts
-        accounts_data = await oauth_service.get_user_pages(long_lived_token)
+        accounts_data = (await oauth_service.get_user_pages(long_lived_token)
+                         if enabled_meta_providers & {"facebook", "instagram"} else {})
         accounts = accounts_data.get("data", [])
-        
+        if "facebook" not in enabled_meta_providers:
+            if "instagram" in enabled_meta_providers:
+                accounts = [a for a in accounts if a.get("instagram_business_account")]
+            else:
+                accounts = []
+
         # 4. Get WhatsApp Accounts
-        whatsapp_data = await oauth_service.get_whatsapp_accounts(long_lived_token)
-        whatsapp_accounts = whatsapp_data.get("data", [])
+        whatsapp_data = (await oauth_service.get_whatsapp_accounts(long_lived_token)
+                         if "whatsapp" in enabled_meta_providers else {})
+        whatsapp_accounts = (
+            whatsapp_data.get("data", [])
+            if "whatsapp" in enabled_meta_providers
+            else []
+        )
         
         # We return the accounts so the user can select which one to connect
         return {
             "status": "success",
             "access_token": long_lived_token,
             "accounts": accounts,
+            "enabled_channels": sorted(enabled_meta_providers),
             "whatsapp_accounts": whatsapp_accounts
         }
         
@@ -1247,12 +1340,8 @@ async def get_tiktok_auth_url(
     db: AsyncSession = Depends(get_db)
 ) -> Dict[str, str]:
     """Get TikTok Shop Login URL for OAuth flow."""
-    
-    if not settings.TIKTOK_APP_KEY or not settings.TIKTOK_APP_SECRET:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="TikTok App Key/Secret missing in configuration."
-        )
+    from app.services.integration_policy_service import require_integration_enabled
+    await require_integration_enabled(db, context.project_id, "tiktok")
         
     from app.services.integrations.tiktok_oauth import TikTokOAuthService
     oauth_service = TikTokOAuthService(
@@ -1286,8 +1375,8 @@ async def handle_tiktok_callback(
     db: AsyncSession = Depends(get_db)
 ) -> Any:
     """Exchange TikTok auth code for token and shops."""
-    
-    # 1. State Validation FIRST
+    from app.services.integration_policy_service import require_integration_enabled
+    await require_integration_enabled(db, context.project_id, "tiktok")
     oauth_state = await OAuthStateService.consume_state(db, payload.state, "tiktok")
     if not oauth_state:
         raise HTTPException(status_code=400, detail="Invalid, expired, or already consumed OAuth state")
@@ -1345,6 +1434,8 @@ async def get_shopify_auth_url(
     db: AsyncSession = Depends(get_db)
 ) -> Dict[str, str]:
     """Get Shopify Install URL for OAuth flow."""
+    from app.services.integration_policy_service import require_integration_enabled
+    await require_integration_enabled(db, context.project_id, "shopify")
     
     if not settings.SHOPIFY_API_KEY or not settings.SHOPIFY_API_SECRET:
         raise HTTPException(
@@ -1395,6 +1486,8 @@ async def handle_shopify_callback(
     db: AsyncSession = Depends(get_db)
 ) -> Any:
     """Exchange Shopify auth code for access token."""
+    from app.services.integration_policy_service import require_integration_enabled
+    await require_integration_enabled(db, context.project_id, "shopify")
     
     # 1. State Validation FIRST
     oauth_state = await OAuthStateService.consume_state(db, payload.state, "shopify")
@@ -1466,12 +1559,25 @@ async def get_meta_feed(
     db: AsyncSession = Depends(get_db)
 ) -> Any:
     """Fetch recent posts/media from connected Facebook/Instagram accounts."""
-    
-    # Find active meta integrations
+    from app.services.integration_policy_service import (
+        is_integration_enabled,
+        require_integration_enabled,
+    )
+
+    fb_enabled = await is_integration_enabled(db, context.project_id, "facebook")
+    ig_enabled = await is_integration_enabled(db, context.project_id, "instagram")
+    if not fb_enabled and not ig_enabled:
+        await require_integration_enabled(db, context.project_id, "facebook")
+
+    allowed_providers = [
+        p for p, ok in (("facebook", fb_enabled), ("instagram", ig_enabled)) if ok
+    ]
+
+    # Find active meta integrations for enabled providers only
     result = await db.execute(
         select(Integration)
         .where(Integration.project_id == project_id)
-        .where(Integration.provider.in_(["facebook", "instagram"]))
+        .where(Integration.provider.in_(allowed_providers))
         .where(Integration.status == IntegrationStatus.CONNECTED)
     )
     integrations = result.scalars().all()
@@ -1540,8 +1646,12 @@ async def get_meta_comments(
     integration = result.scalar_one_or_none()
     
     if not integration:
-        raise HTTPException(status_code=404, detail=f"Integration for {platform} not found")
-        
+        raise HTTPException(status_code=404, detail="Integration not found")
+
+    prov = integration.provider.value if hasattr(integration.provider, "value") else str(integration.provider)
+    from app.services.integration_policy_service import require_integration_enabled
+    await require_integration_enabled(db, context.project_id, prov)
+
     try:
         if platform == "facebook":
             from app.services.integrations.facebook import FacebookClient
@@ -1589,7 +1699,11 @@ async def reply_meta_comment(
     
     if not integration:
         raise HTTPException(status_code=404, detail="Integration not found")
-        
+
+    prov = integration.provider.value if hasattr(integration.provider, "value") else str(integration.provider)
+    from app.services.integration_policy_service import require_integration_enabled
+    await require_integration_enabled(db, context.project_id, prov)
+
     try:
         if platform == "facebook":
             from app.services.integrations.facebook import FacebookClient

@@ -27,39 +27,29 @@ export default function Messages() {
     queryKey: ['conversations', currentProject?.id, channelFilter],
     queryFn: async () => {
       if (!currentProject?.id) return [];
-      try {
-        const params = channelFilter === 'all' ? {} : { provider: channelFilter };
-        return await api.messages.getConversations(currentProject.id, params);
-      } catch {
-        return [
-          { id: 1, customer_name: 'Alex Johnson', customer_email: 'alex@example.com', channel: 'whatsapp', last_message: 'Is express delivery available in Cairo?', unread_count: 1 },
-          { id: 2, customer_name: 'Sarah Connor', customer_email: 'sarah@skynet.ai', channel: 'telegram', last_message: 'Thanks for the quick refund!', unread_count: 0 },
-          { id: 3, customer_name: 'David Miller', customer_email: 'david@agency.com', channel: 'instagram', last_message: 'Can I get a discount for bulk orders?', unread_count: 2 }
-        ];
-      }
+      const params = channelFilter === 'all' ? {} : { provider: channelFilter };
+      return await api.messages.getConversations(currentProject.id, params);
     },
     enabled: !!currentProject?.id
   });
 
   useEffect(() => {
-    if (!selectedConversation && conversations && conversations.length > 0) {
+    if (!conversations || conversations.length === 0) return;
+    if (!selectedConversation) {
       setSelectedConversation(conversations[0]);
+      return;
     }
-  }, [conversations, selectedConversation]);
+    const updated = conversations.find((c) => c.id === selectedConversation.id);
+    if (updated) {
+      setSelectedConversation(updated);
+    }
+  }, [conversations]);
 
   const { data: messagesData, isLoading: messagesLoading } = useQuery({
     queryKey: ['messages', currentProject?.id, selectedConversation?.id],
     queryFn: async () => {
       if (!currentProject?.id || !selectedConversation?.id) return [];
-      try {
-        return await api.messages.getMessages(currentProject.id, selectedConversation.id);
-      } catch {
-        return [
-          { id: 101, sender: 'customer', content: 'Hello! I need more details about your enterprise package.', created_at: new Date(Date.now() - 3600000).toISOString() },
-          { id: 102, sender: 'user', content: 'Hi there! We provide custom AI models and dedicated SLA support.', created_at: new Date(Date.now() - 1800000).toISOString() },
-          { id: 103, sender: 'customer', content: 'Is express delivery available in Cairo?', created_at: new Date().toISOString() }
-        ];
-      }
+      return await api.messages.getMessages(currentProject.id, selectedConversation.id);
     },
     enabled: !!currentProject?.id && !!selectedConversation?.id
   });
@@ -74,8 +64,27 @@ export default function Messages() {
     mutationFn: (data) => api.messages.send(currentProject?.id, data),
     onSuccess: () => {
       queryClient.invalidateQueries(['messages', currentProject?.id, selectedConversation?.id]);
+      queryClient.invalidateQueries(['conversations', currentProject?.id]);
       setMessageInput('');
-    }
+    },
+    onError: (err) => toast.error(err?.message || 'Failed to send message')
+  });
+
+  const takeoverMutation = useMutation({
+    mutationFn: async ({ profileId, enableAI }) => {
+      if (!currentProject?.id || !profileId) {
+        throw new Error('Missing customer profile ID');
+      }
+      return enableAI
+        ? api.messages.returnToAI(currentProject.id, profileId)
+        : api.messages.takeover(currentProject.id, profileId);
+    },
+    onSuccess: (res, vars) => {
+      queryClient.invalidateQueries(['conversations', currentProject?.id]);
+      queryClient.invalidateQueries(['customerProfile', currentProject?.id, vars.profileId]);
+      toast.success(vars.enableAI ? 'Conversation returned to AI automation' : 'Human Takeover active — AI paused');
+    },
+    onError: (err) => toast.error(err?.message || 'Failed to update conversation ownership')
   });
 
   const aiReplyMutation = useMutation({
@@ -92,11 +101,17 @@ export default function Messages() {
 
   const handleSendMessage = () => {
     if (!messageInput.trim() || !selectedConversation) return;
+    const channel = (selectedConversation.channel || 'whatsapp').toLowerCase();
     sendMessageMutation.mutate({
-      conversation_id: selectedConversation.id,
-      content: messageInput
+      recipient: {
+        id: selectedConversation.recipient?.id || selectedConversation.customer_id || selectedConversation.id,
+        profile_id: selectedConversation.profile_id || selectedConversation.id,
+        name: selectedConversation.customer_name,
+        phone: selectedConversation.customer_phone,
+      },
+      content: messageInput.trim(),
+      provider: channel === 'meta' ? 'facebook' : channel,
     });
-    setMessageInput('');
   };
 
   return (
@@ -137,7 +152,10 @@ export default function Messages() {
             setMessageInput={setMessageInput}
             onSendMessage={handleSendMessage}
             onAIReply={() => aiReplyMutation.mutate()}
-            isAISending={aiReplyMutation.isLoading}
+            isAISending={aiReplyMutation.isPending}
+            onTakeover={() => takeoverMutation.mutate({ profileId: selectedConversation?.profile_id, enableAI: false })}
+            onReturnToAI={() => takeoverMutation.mutate({ profileId: selectedConversation?.profile_id, enableAI: true })}
+            isTakeoverPending={takeoverMutation.isPending}
             onToggleSidebar={() => setShowSidebar(!showSidebar)}
             t={t}
           />
@@ -149,7 +167,12 @@ export default function Messages() {
         <CustomerDetailSidebar
           customer={customerProfile || selectedConversation}
           onClose={() => setShowSidebar(false)}
-          onCreateOrder={() => setShowOrderModal(true)}
+          onToggleAI={() =>
+            takeoverMutation.mutate({
+              profileId: selectedConversation?.profile_id,
+              enableAI: !(customerProfile?.ai_enabled ?? selectedConversation?.ai_enabled ?? true),
+            })
+          }
         />
       )}
 

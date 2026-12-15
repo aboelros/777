@@ -26,7 +26,7 @@ class MetaOAuthService:
         
     async def exchange_code_for_token(self, code: str) -> Dict[str, Any]:
         """Exchange authorization code for access token."""
-        async with httpx.AsyncClient() as client:
+        async with httpx.AsyncClient(timeout=15.0) as client:
             response = await client.get(
                 f"{self.BASE_URL}/{self.API_VERSION}/oauth/access_token",
                 params={
@@ -40,14 +40,14 @@ class MetaOAuthService:
             if response.is_error:
                 import structlog
                 logger = structlog.get_logger(__name__)
-                logger.error("Meta OAuth Error", status=response.status_code, body=response.text)
+                logger.error("Meta OAuth token exchange failed", status=response.status_code)
                 
             response.raise_for_status()
             return response.json()
             
     async def get_long_lived_token(self, short_lived_token: str) -> Dict[str, Any]:
         """Exchange short-lived token for long-lived token."""
-        async with httpx.AsyncClient() as client:
+        async with httpx.AsyncClient(timeout=15.0) as client:
             response = await client.get(
                 f"{self.BASE_URL}/{self.API_VERSION}/oauth/access_token",
                 params={
@@ -62,7 +62,7 @@ class MetaOAuthService:
 
     async def get_user_pages(self, access_token: str) -> Dict[str, Any]:
         """Get list of pages the user manages."""
-        async with httpx.AsyncClient() as client:
+        async with httpx.AsyncClient(timeout=15.0) as client:
             response = await client.get(
                 f"{self.BASE_URL}/{self.API_VERSION}/me/accounts",
                 params={
@@ -75,7 +75,7 @@ class MetaOAuthService:
 
     async def get_whatsapp_accounts(self, access_token: str) -> Dict[str, Any]:
         """Get list of WhatsApp Business Accounts and Phone Numbers."""
-        async with httpx.AsyncClient() as client:
+        async with httpx.AsyncClient(timeout=15.0) as client:
             # 1. Get Businesses
             businesses_resp = await client.get(
                 f"{self.BASE_URL}/{self.API_VERSION}/me/businesses",

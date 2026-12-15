@@ -271,15 +271,3 @@ def cleanup_old_data(days: int = 90):
     except Exception as exc:
         logger.error("Data cleanup failed", error=str(exc))
         raise
-
-
-# Periodic tasks
-from celery.schedules import crontab
-
-celery_app.conf.beat_schedule = {
-    'cleanup-old-data-daily': {
-        'task': 'app.workers.celery_workers.cleanup_old_data',
-        'schedule': crontab(hour=2, minute=0),  # 2 AM daily
-        'args': (90,)
-    },
-}

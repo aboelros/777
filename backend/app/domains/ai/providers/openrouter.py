@@ -37,9 +37,13 @@ class OpenRouterClient:
         use_functions: bool = False,
         user_id: Optional[Any] = None,
         media_url: Optional[str] = None,
-        media_type: Optional[str] = None
+        media_type: Optional[str] = None,
+        quota_meter: Optional[Any] = None,
     ) -> Dict[str, Any]:
         """Generate response via OpenRouter chat completion API."""
+        if quota_meter is not None:
+            if not quota_meter.authorizes(user_id):
+                return {"text": "", "error": "limit_exceeded"}
         if not self.is_configured:
             logger.error("OpenRouter API key not configured")
             return {"text": "", "error": "OpenRouter API key not configured"}
@@ -143,6 +147,8 @@ class OpenRouterClient:
             "urgency (low, medium, high, urgent), score (-1.0 to 1.0)."
         )
         res = await self.generate_response(prompt=prompt, use_functions=False)
+        if "error" in res or not res.get("text"):
+            return res
         text = res.get("text", "")
         try:
             cleaned = text.strip()

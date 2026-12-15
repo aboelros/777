@@ -14,6 +14,7 @@ from app.main import app
 from app.domains.auth.models import User
 from app.core.security import create_access_token
 from app.core.database import AsyncSessionLocal
+from tests.db_test_config import set_tenant_seed_context
 import pytest_asyncio
 
 
@@ -25,12 +26,14 @@ async def db_session():
 
 @pytest_asyncio.fixture
 async def test_users(db_session: AsyncSession):
-    user_1 = User(email=f"owner_{uuid4().hex[:6]}@example.com", name="Owner 1", password_hash="hash")
-    user_2 = User(email=f"intruder_{uuid4().hex[:6]}@example.com", name="Intruder 2", password_hash="hash")
-    db_session.add_all([user_1, user_2])
+    user_1 = User(id=uuid4(), email=f"owner_{uuid4().hex[:6]}@example.com", name="Owner 1", password_hash="hash")
+    user_2 = User(id=uuid4(), email=f"intruder_{uuid4().hex[:6]}@example.com", name="Intruder 2", password_hash="hash")
+    await set_tenant_seed_context(db_session, user_id=user_1.id)
+    db_session.add(user_1)
+    await db_session.flush()
+    await set_tenant_seed_context(db_session, user_id=user_2.id)
+    db_session.add(user_2)
     await db_session.commit()
-    await db_session.refresh(user_1)
-    await db_session.refresh(user_2)
     return {"owner": user_1, "intruder": user_2}
 
 

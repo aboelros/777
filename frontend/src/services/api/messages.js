@@ -47,9 +47,23 @@ export const messages = {
     return apiRequest(`/api/v1/messages/${projectId}/customers/${profileId}`);
   },
 
-  toggleAI: async (projectId, profileId) => {
-    return apiRequest(`/api/v1/messages/${projectId}/customers/${profileId}/toggle-ai`, {
+  toggleAI: async (projectId, profileId, enabled) => {
+    return apiRequest(`/api/v1/messages/${projectId}/customers/${profileId}/toggle-ai?enabled=${Boolean(enabled)}`, {
+      method: 'PATCH',
+    });
+  },
+
+  takeover: async (projectId, profileId, reason = null) => {
+    return apiRequest(`/api/v1/messages/${projectId}/customers/${profileId}/takeover`, {
       method: 'POST',
+      body: JSON.stringify(reason ? { reason } : {}),
+    });
+  },
+
+  returnToAI: async (projectId, profileId, reason = null) => {
+    return apiRequest(`/api/v1/messages/${projectId}/customers/${profileId}/return-to-ai`, {
+      method: 'POST',
+      body: JSON.stringify(reason ? { reason } : {}),
     });
   },
 };

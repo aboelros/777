@@ -22,7 +22,7 @@ from app.domains.messages.models import Message, MessageDirection
 from app.core.config import settings
 from app.services.service_factory import get_gemini_without_tracking
 from app.services.bot_function_executor import BotFunctionExecutor
-from app.api.v1.assistant_helpers import check_ai_limit, build_assistant_context, log_and_track_ai_usage
+from app.api.v1.assistant_helpers import assistant_turn, build_assistant_context, log_and_track_ai_usage
 
 router = APIRouter()
 logger = structlog.get_logger(__name__)
@@ -42,30 +42,32 @@ async def query_assistant(
     try:
         context = await resolve_tenant_context(query.project_id, UUID(user_id), db)
         req_context = await build_assistant_context(db, context, query.context, query.order_id)
-        await check_ai_limit(db, context.user_id)
+        async with assistant_turn(db, context) as turn:
 
-        gemini_client = get_gemini_without_tracking()
-        executor = BotFunctionExecutor(db, context.project_id, context.user_id)
+            gemini_client = get_gemini_without_tracking()
+            executor = BotFunctionExecutor(db, context.project_id, context.user_id)
 
-        response = await gemini_client.generate_response(
-            prompt=query.message,
-            context=req_context,
-            use_functions=query.use_function_calling,
-            user_id=None
-        )
+            response = await gemini_client.generate_response(
+                prompt=query.message,
+                context=req_context,
+                use_functions=query.use_function_calling,
+                user_id=None
+            )
 
-        if (response.get("error") or not response.get("text")) and settings.OPENROUTER_API_KEY:
-            from app.domains.ai.providers.openrouter import OpenRouterClient
-            openrouter_client = OpenRouterClient()
-            if openrouter_client.is_configured and gemini_client is not openrouter_client:
-                fallback_res = await openrouter_client.generate_response(
-                    prompt=query.message,
-                    context=req_context,
-                    use_functions=False,
-                    user_id=None
-                )
-                if fallback_res.get("text"):
-                    response = fallback_res
+            if (response.get("error") or not response.get("text")) and settings.OPENROUTER_API_KEY:
+                from app.domains.ai.providers.openrouter import OpenRouterClient
+                openrouter_client = OpenRouterClient()
+                if openrouter_client.is_configured and gemini_client is not openrouter_client:
+                    fallback_res = await openrouter_client.generate_response(
+                        prompt=query.message,
+                        context=req_context,
+                        use_functions=False,
+                        user_id=None
+                    )
+                    turn["other_attempt"] = response if fallback_res.get("text") else fallback_res
+                    if fallback_res.get("text"):
+                        response = fallback_res
+            turn["result"] = response
 
         function_calls = []
         if response.get("function_calls"):
@@ -145,25 +147,27 @@ async def generate_reply(
         "customer": order.customer, "total": order.total, "currency": order.currency
     }
 
-    await check_ai_limit(db, context.user_id)
-    gemini_client = get_gemini_without_tracking()
-    response = await gemini_client.generate_sales_reply(
-        customer_message=request.customer_message,
-        order_context=order_context,
-        conversation_history=conversation_history
-    )
+    async with assistant_turn(db, context) as turn:
+        gemini_client = get_gemini_without_tracking()
+        response = await gemini_client.generate_sales_reply(
+            customer_message=request.customer_message,
+            order_context=order_context,
+            conversation_history=conversation_history
+        )
 
-    if (response.get("error") or not response.get("text")) and settings.OPENROUTER_API_KEY:
-        from app.domains.ai.providers.openrouter import OpenRouterClient
-        openrouter_client = OpenRouterClient()
-        if openrouter_client.is_configured and gemini_client is not openrouter_client:
-            fallback_res = await openrouter_client.generate_sales_reply(
-                customer_message=request.customer_message,
-                order_context=order_context,
-                conversation_history=conversation_history
-            )
-            if fallback_res.get("text"):
-                response = fallback_res
+        if (response.get("error") or not response.get("text")) and settings.OPENROUTER_API_KEY:
+            from app.domains.ai.providers.openrouter import OpenRouterClient
+            openrouter_client = OpenRouterClient()
+            if openrouter_client.is_configured and gemini_client is not openrouter_client:
+                fallback_res = await openrouter_client.generate_sales_reply(
+                    customer_message=request.customer_message,
+                    order_context=order_context,
+                    conversation_history=conversation_history
+                )
+                turn["other_attempt"] = response if fallback_res.get("text") else fallback_res
+                if fallback_res.get("text"):
+                    response = fallback_res
+        turn["result"] = response
 
     tokens_used = response.get("tokens_used", 0)
     cost = response.get("cost", 0.0)
@@ -197,18 +201,20 @@ async def analyze_sentiment(
 ) -> Any:
     """Analyze customer message sentiment scoped to tenant."""
     context = await resolve_tenant_context(project_id, UUID(user_id), db)
-    await check_ai_limit(db, context.user_id)
+    async with assistant_turn(db, context) as turn:
 
-    gemini_client = get_gemini_without_tracking()
-    try:
-        analysis = await gemini_client.analyze_sentiment(message)
-    except Exception:
-        from app.domains.ai.providers.openrouter import OpenRouterClient
-        openrouter_client = OpenRouterClient()
-        if openrouter_client.is_configured:
-            analysis = await openrouter_client.analyze_sentiment(message)
-        else:
-            raise
+        gemini_client = get_gemini_without_tracking()
+        try:
+            analysis = await gemini_client.analyze_sentiment(message)
+        except Exception:
+            from app.domains.ai.providers.openrouter import OpenRouterClient
+            openrouter_client = OpenRouterClient()
+            if openrouter_client.is_configured:
+                turn["other_attempt"] = None  # Primary raised with an unknown outcome.
+                analysis = await openrouter_client.analyze_sentiment(message)
+            else:
+                raise
+        turn["result"] = analysis
 
     await log_and_track_ai_usage(
         db, context, "/api/v1/assistant/analyze-sentiment", "POST",

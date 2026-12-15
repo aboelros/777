@@ -20,6 +20,21 @@ def _isolated_mock_test_env(monkeypatch: pytest.MonkeyPatch):
     import app.db.models  # noqa: F401
     from app.core.config import get_settings
     get_settings.cache_clear()
+    # Historical transport tests use mock sessions without a tenant transaction
+    # or subscription ledger. Quota enforcement has separate focused coverage.
+    monkeypatch.setattr("app.services.beta_quota.bind_worker_billing_owner", AsyncMock())
+
+    class _Meter:
+        token = None
+        owner = None
+
+        async def reserve(self):
+            pass
+
+        async def settle(self, _state):
+            pass
+
+    monkeypatch.setattr("app.services.subscription_service.SubscriptionService.meter", lambda *_args: _Meter())
     yield
     get_settings.cache_clear()
 
@@ -242,11 +257,23 @@ async def test_manual_outbound_cross_tenant_404_and_authorized_send_failure():
     assert exc.value.status_code == 404
     m_transport.assert_not_called()
 
+    async def _fake_fail(*args, **kwargs):
+        return True
+
     with patch("app.domains.messages.service.CustomerProfileRepository.get_profile_by_context", AsyncMock(return_value=SimpleNamespace(id=cid))), \
          patch("app.domains.messages.service.ConversationControlService.record_human_takeover", AsyncMock()) as m_takeover, \
          patch("app.domains.messages.service.MessageRepository.add"), \
+         patch("app.services.message_dispatch_protocol.atomic_claim_message_dispatch", AsyncMock(return_value=(True, {"id": msg_id, "fencing_token": 1, "dispatch_id": f"disp:{pid}:{msg_id}", "lease_expires_at_ms": 1700000060000}, None))) as m_claim, \
+         patch("app.services.message_dispatch_protocol.fenced_fail_message_dispatch", AsyncMock(side_effect=_fake_fail)) as m_fail, \
          patch("app.domains.messages.service.CanonicalAIRuntime.initialize_integrations", AsyncMock()), \
          patch.object(AIOrchestrator, "_send_message", AsyncMock(return_value={"status": "error", "message": "provider_500"})) as m_send:
         msg = await MessageService(uow).send_message(ctx, payload)
-    m_takeover.assert_awaited_once_with(session=db, project_id=pid, customer_id=cid, disable_ai=False)
-    m_send.assert_awaited_once(); assert m_send.call_args.kwargs["existing_message_id"] == msg_id and msg.status == "failed"
+    m_takeover.assert_awaited_once_with(session=db, project_id=pid, customer_id=cid, preserve_ownership=True)
+    m_claim.assert_awaited_once()
+    m_fail.assert_awaited_once()
+    m_send.assert_awaited_once()
+    assert m_send.call_args.kwargs["existing_message_id"] == msg_id
+    assert m_send.call_args.kwargs["dispatch_id"] == f"disp:{pid}:{msg_id}"
+    assert m_send.call_args.kwargs["fencing_token"] == 1
+    assert m_fail.await_args.kwargs["is_uncertain"] is True
+    assert msg.status == "uncertain"

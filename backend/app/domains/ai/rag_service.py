@@ -68,7 +68,22 @@ class RAGService:
         else:
             tenant_ctx = context
 
-        # Sync active database items for this tenant
+        # Try hybrid database retrieval first if session available
+        try:
+            from app.domains.ai.rag.hybrid_retriever import HybridRetriever
+            async with self.uow as uow:
+                h_res = await HybridRetriever().retrieve(
+                    session=uow.session,
+                    project_id=tenant_ctx.project_id,
+                    query=query,
+                    top_k=limit
+                )
+                if h_res.has_sufficient_evidence:
+                    return h_res.formatted_context
+        except Exception as e:
+            logger.debug("Database hybrid retrieval skipped or empty, falling back to sync index", error=str(e))
+
+        # Sync active database items for this tenant into in-memory retriever
         try:
             await self.sync_tenant_documents(tenant_ctx)
         except Exception as e:

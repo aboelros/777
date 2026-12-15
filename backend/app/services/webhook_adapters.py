@@ -82,9 +82,25 @@ class MetaAdapter(BaseAdapter):
         return None
 
     def normalize_events(self, payload: Dict[str, Any]) -> List[WebhookEvent]:
-        """Normalize Meta webhook payloads, preserving multi-item WhatsApp batches."""
-        if payload.get("object") == "whatsapp_business_account":
+        """Normalize Meta webhook payloads, preserving multi-item batches across WhatsApp, Instagram, and Facebook."""
+        obj = payload.get("object")
+        if obj == "whatsapp_business_account":
             return self._normalize_whatsapp_events(payload)
+        if obj in ("instagram", "page"):
+            events: List[WebhookEvent] = []
+            fn = self._normalize_instagram if obj == "instagram" else self._normalize_facebook
+            for entry in payload.get("entry") or []:
+                if entry.get("messaging"):
+                    for msg_item in entry.get("messaging") or []:
+                        ev = fn({"object": obj, "entry": [{**entry, "messaging": [msg_item], "changes": []}]})
+                        if ev is not None:
+                            events.append(ev)
+                if entry.get("changes"):
+                    for change_item in entry.get("changes") or []:
+                        ev = fn({"object": obj, "entry": [{**entry, "changes": [change_item], "messaging": []}]})
+                        if ev is not None:
+                            events.append(ev)
+            return events
         event = self.normalize(payload)
         return [event] if event is not None else []
 
@@ -207,7 +223,6 @@ class MetaAdapter(BaseAdapter):
         return self._parse_epoch_timestamp(ts_raw, divisor=1000)
 
     def _normalize_instagram(self, payload: Dict[str, Any]) -> Optional[WebhookEvent]:
-        print(f"DEBUG: Instagram payload received: {json.dumps(payload)}")
         entries = payload.get("entry", [])
         if not entries:
             return None

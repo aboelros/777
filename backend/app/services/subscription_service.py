@@ -5,7 +5,8 @@ Handles subscriptions, usage tracking, and limit enforcement.
 
 from typing import Dict, Any, Optional
 from uuid import UUID
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
+from app.services.beta_quota import BetaMeter, RESOURCES, allowance, counts, eligible, mutate, opening_ready, with_opening
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, and_, func
 import structlog
@@ -15,6 +16,7 @@ from app.domains.billing.models import Subscription, UsageTracking, Subscription
 from app.domains.messages.models import Message
 from app.domains.orders.models import Order
 from app.domains.projects.models import Project
+from app.api.dependencies.tenant import set_user_session_context
 from app.core.subscription_plans import (
     TIER_LIMITS, TIER_PRICING, 
     get_tier_info, check_limit, check_feature_access
@@ -28,6 +30,71 @@ class SubscriptionService:
     
     def __init__(self, db: AsyncSession):
         self.db = db
+
+    def meter(self, project_id, resource, operation):
+        return BetaMeter(self.db, project_id, resource, operation)
+
+    async def dispatch_quota(self, project_id, message_id, outcome=None):
+        # Fenced dispatch owns the transaction and validates its generation first.
+        return await mutate(self.db, project_id, "messages", f"send:{message_id}",
+                            outcome, token=str(message_id))
+
+    async def reconcile_usage(self, project_id, resource, operation, token, *, accepted):
+        """Settle a retained operation using a verified outcome in the caller's transaction."""
+        if not isinstance(accepted, bool) or not token:
+            raise ValueError("A definite outcome and original reservation token are required")
+        return await mutate(self.db, project_id, resource, operation,
+                            "confirmed" if accepted else "released", token=token)
+
+    async def beta_usage(self, user_id):
+        row = (await self.db.execute(select(
+            Subscription.id, Subscription.user_id, Subscription.started_at, Subscription.trial_ends_at,
+            Subscription.expires_at, Subscription.status, Subscription.limit_messages,
+            Subscription.limit_ai_requests, Subscription.extra_data, func.clock_timestamp().label("now"),
+        ).where(Subscription.user_id == user_id))).mappings().one_or_none()
+        if not row or (row["extra_data"] or {}).get("plan") != "beta_trial":
+            return {}
+        data = await with_opening(self.db, row, row["now"])
+        ready = opening_ready(data["quota_v1"]["opening"])
+        active = ready and eligible(row, row["now"])
+        breakdown = {}
+        for key in RESOURCES:
+            values = counts(data, key, row["now"])
+            limit = allowance(row, key)
+            breakdown[key] = {**values, "limit": limit,
+                              "remaining": max(0, limit - values["occupied"]) if active else 0}
+            if not ready:
+                breakdown[key]["opening_review_required"] = True
+        return {**{k: breakdown[k]["confirmed"] for k in RESOURCES}, "quota": breakdown}
+
+    @staticmethod
+    def _is_active_trial(sub: Optional[Subscription]) -> bool:
+        """Return True if subscription is an unexpired 7-day trial."""
+        if not sub:
+            return False
+        status_val = sub.status.value if hasattr(sub.status, "value") else str(sub.status)
+        if status_val.lower() != "trial" or not sub.trial_ends_at:
+            return False
+        trial_end = sub.trial_ends_at.replace(tzinfo=None) if sub.trial_ends_at.tzinfo else sub.trial_ends_at
+        return datetime.utcnow() <= trial_end
+
+    async def _get_daily_message_count(self, user_id: UUID) -> int:
+        """Count messages across user's projects since UTC midnight."""
+        today_start = datetime.utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
+        res = await self.db.execute(
+            select(func.count(Message.id))
+            .join(Project, Message.project_id == Project.id)
+            .where(and_(Project.owner_id == user_id, Message.created_at >= today_start))
+        )
+        return int(res.scalar() or 0)
+
+    async def _get_user_with_rls(self, user_id: UUID) -> Optional[User]:
+        """Set user RLS context and fetch User row."""
+        await set_user_session_context(self.db, user_id)
+        result = await self.db.execute(
+            select(User).where(User.id == user_id)
+        )
+        return result.scalar_one_or_none()
     
     async def _get_user_tier(self, user: User) -> SubscriptionTier:
         """Get user's subscription tier from Subscription relationship."""
@@ -42,17 +109,28 @@ class SubscriptionService:
         subscription = result.scalar_one_or_none()
         
         if subscription:
+            now = datetime.utcnow()
+            status_val = subscription.status.value if hasattr(subscription.status, "value") else str(subscription.status)
+            status_lower = status_val.lower()
+            if status_lower in ("expired", "cancelled", "inactive", "past_due"):
+                return SubscriptionTier.FREE
+            if status_lower == "trial":
+                if not subscription.trial_ends_at:
+                    return SubscriptionTier.FREE
+                trial_end = subscription.trial_ends_at.replace(tzinfo=None) if subscription.trial_ends_at.tzinfo else subscription.trial_ends_at
+                if now > trial_end:
+                    return SubscriptionTier.FREE
+            if subscription.expires_at:
+                exp = subscription.expires_at.replace(tzinfo=None) if subscription.expires_at.tzinfo else subscription.expires_at
+                if now > exp:
+                    return SubscriptionTier.FREE
             return subscription.tier
-        
-        # Default to FREE if no subscription
+
         return SubscriptionTier.FREE
     
     async def get_user_subscription(self, user_id: UUID) -> Optional[Dict[str, Any]]:
         """Get user's current subscription details."""
-        result = await self.db.execute(
-            select(User).where(User.id == user_id)
-        )
-        user = result.scalar_one_or_none()
+        user = await self._get_user_with_rls(user_id)
         
         if not user:
             return None
@@ -60,16 +138,21 @@ class SubscriptionService:
         # Get subscription record
         result = await self.db.execute(
             select(Subscription).where(Subscription.user_id == user_id)
+            .execution_options(populate_existing=True)
         )
         subscription = result.scalar_one_or_none()
-        
+
         # Get tier info
         tier = await self._get_user_tier(user)
         tier_info = get_tier_info(tier)
         
-        # Get current usage
+        # Advertise the same effective trial end used at admission.
         usage = await self.get_current_usage(user_id)
-        
+        expiry = subscription.expires_at if subscription else None
+        if subscription and (subscription.extra_data or {}).get("plan") == "beta_trial" and subscription.started_at:
+            expiry = min(d for d in (expiry, subscription.trial_ends_at,
+                                    subscription.started_at + timedelta(days=7)) if d)
+
         return {
             "user_id": str(user.id),
             "email": user.email,
@@ -78,7 +161,7 @@ class SubscriptionService:
             "tier_info": tier_info,
             "subscription": {
                 "started_at": subscription.started_at.isoformat() if subscription and subscription.started_at else None,
-                "expires_at": subscription.expires_at.isoformat() if subscription and subscription.expires_at else None,
+                "expires_at": expiry.isoformat() if expiry else None,
                 "next_billing_date": subscription.next_billing_date.isoformat() if subscription and subscription.next_billing_date else None,
                 "billing_cycle": subscription.billing_cycle if subscription else "monthly",
                 "total_paid": subscription.total_paid if subscription else 0.0
@@ -95,10 +178,7 @@ class SubscriptionService:
     ) -> Dict[str, Any]:
         """Create or update user subscription."""
         # Get user
-        result = await self.db.execute(
-            select(User).where(User.id == user_id)
-        )
-        user = result.scalar_one_or_none()
+        user = await self._get_user_with_rls(user_id)
         
         if not user:
             raise ValueError("User not found")
@@ -184,11 +264,7 @@ class SubscriptionService:
             )
             self.db.add(subscription)
         
-        # Note: Tier is now stored in Subscription model, not User
-        # user.subscription_tier and user.subscription_status removed from User model
-        user.subscription_started_at = subscription.started_at
-        user.subscription_expires_at = subscription.expires_at
-        
+        # Tier, status, and limits are stored in Subscription model, not User
         await self.db.commit()
         await self.db.refresh(subscription)
         
@@ -271,16 +347,14 @@ class SubscriptionService:
             "projects": projects_count,
             "ai_requests": usage_record.ai_requests if usage_record else 0,
             "ai_tokens": usage_record.ai_tokens_used if usage_record else 0,
+            **await self.beta_usage(user_id),
             "storage_gb": usage_record.storage_used_gb if usage_record else 0.0
         }
     
     async def check_all_limits(self, user_id: UUID) -> Dict[str, Dict[str, Any]]:
         """Check all resource limits for user."""
         # Get user
-        result = await self.db.execute(
-            select(User).where(User.id == user_id)
-        )
-        user = result.scalar_one_or_none()
+        user = await self._get_user_with_rls(user_id)
         
         if not user:
             raise ValueError("User not found")
@@ -288,14 +362,48 @@ class SubscriptionService:
         # Get usage
         usage = await self.get_current_usage(user_id)
         
-        # Check each limit
+        # Check each limit (respecting active Subscription DB overrides or active 7-day Trial)
         tier = await self._get_user_tier(user)
+        sub_res = await self.db.execute(select(Subscription).where(Subscription.user_id == user_id))
+        sub = sub_res.scalar_one_or_none()
+        active_trial = self._is_active_trial(sub)
+
+        def _eval(resource: str, used: float, override_limit: Optional[float] = None) -> Dict[str, Any]:
+            if resource in usage.get("quota", {}):
+                detail = usage["quota"][resource]
+                used, limit = detail["occupied"], detail["limit"]
+                return {**detail, "allowed": detail["remaining"] > 0, "used": used,
+                        "percentage": round(100 * used / limit, 1) if limit else 100}
+            if (resource in ("messages", "ai_requests") and sub
+                    and isinstance(sub.extra_data, dict) and sub.extra_data.get("plan") == "beta_trial"):
+                limit = max(0, min(1000, override_limit or 0))
+                active = eligible(vars(sub), datetime.now(timezone.utc))
+                return {"allowed": active and used < limit, "limit": limit, "used": used,
+                        "remaining": max(0, limit - used) if active else 0,
+                        "percentage": round(100 * used / limit, 1) if limit else 100}
+            base = check_limit(tier, resource, used)
+            effective_override = override_limit
+            if active_trial and resource == "messages" and (not effective_override or effective_override <= 0):
+                effective_override = 700
+            if effective_override is not None and effective_override > 0 and (tier != SubscriptionTier.FREE or active_trial):
+                limit_val = effective_override
+                allowed = used < limit_val
+                pct = round((used / limit_val) * 100, 1) if limit_val > 0 else 0.0
+                return {
+                    "allowed": allowed,
+                    "used": used,
+                    "limit": limit_val,
+                    "remaining": max(0, limit_val - used),
+                    "percentage": pct,
+                }
+            return base
+
         return {
-            "messages": check_limit(tier, "messages", usage["messages"]),
-            "orders": check_limit(tier, "orders", usage["orders"]),
-            "projects": check_limit(tier, "projects", usage["projects"]),
-            "ai_requests": check_limit(tier, "ai_requests", usage["ai_requests"]),
-            "storage_gb": check_limit(tier, "storage_gb", int(usage["storage_gb"]))
+            "messages": _eval("messages", usage["messages"], sub.limit_messages if sub else None),
+            "orders": _eval("orders", usage["orders"], sub.limit_orders if sub else None),
+            "projects": _eval("projects", usage["projects"], sub.limit_projects if sub else None),
+            "ai_requests": _eval("ai_requests", usage["ai_requests"], sub.limit_ai_requests if sub else None),
+            "storage_gb": _eval("storage_gb", float(usage["storage_gb"]), sub.limit_storage_gb if sub else None),
         }
     
     async def can_use_resource(self, user_id: UUID, resource: str) -> bool:
@@ -309,10 +417,7 @@ class SubscriptionService:
     
     async def can_use_feature(self, user_id: UUID, feature: str) -> bool:
         """Check if user has access to a feature."""
-        result = await self.db.execute(
-            select(User).where(User.id == user_id)
-        )
-        user = result.scalar_one_or_none()
+        user = await self._get_user_with_rls(user_id)
         
         if not user:
             return False
@@ -339,8 +444,13 @@ class SubscriptionService:
         subscription = result.scalar_one_or_none()
         
         if not subscription:
+            raise ValueError("Missing subscription")
+        if (subscription.extra_data or {}).get("plan") == "beta_trial" and resource_type in (
+            "messages_sent", "messages_received", "ai_requests"
+        ):
+            # Beta consumption is settled exclusively via operation identities.
             return
-        
+
         # Get or create usage record
         result = await self.db.execute(
             select(UsageTracking)
@@ -396,14 +506,7 @@ class SubscriptionService:
         
         subscription.status = SubscriptionStatus.CANCELLED
         subscription.cancelled_at = datetime.utcnow()
-        
-        # Update user
-        result = await self.db.execute(
-            select(User).where(User.id == user_id)
-        )
-        user = result.scalar_one_or_none()
-        user.subscription_status = SubscriptionStatus.CANCELLED
-        
+
         await self.db.commit()
         
         logger.info("Subscription cancelled", user_id=str(user_id))
@@ -446,14 +549,21 @@ class SubscriptionService:
         Check if user can use resource and enforce limit.
         Returns: {allowed: bool, reason: str, usage: dict}
         """
-        # Get user
-        result = await self.db.execute(
-            select(User).where(User.id == user_id)
-        )
-        user = result.scalar_one_or_none()
-        
+        if not user_id:
+            return {"allowed": False, "reason": "Missing user"}
+        user = await self._get_user_with_rls(user_id)
         if not user:
             return {"allowed": False, "reason": "User not found"}
+        if resource == "ai_requests":
+            sub = (await self.db.execute(
+                select(Subscription).where(Subscription.user_id == user_id)
+            )).scalar_one_or_none()
+            if not sub or sub.status not in (SubscriptionStatus.ACTIVE, SubscriptionStatus.TRIAL):
+                return {"allowed": False, "reason": "Inactive subscription"}
+            if sub.status == SubscriptionStatus.TRIAL and not self._is_active_trial(sub):
+                return {"allowed": False, "reason": "Trial expired"}
+            if sub.expires_at and sub.expires_at.replace(tzinfo=None) <= datetime.utcnow():
+                return {"allowed": False, "reason": "Subscription expired"}
         
         # Check limit
         limits_status = await self.check_all_limits(user_id)
@@ -462,7 +572,22 @@ class SubscriptionService:
             return {"allowed": True, "reason": "No limit for this resource"}
         
         status = limits_status[resource]
-        
+
+        if resource == "messages" and status["allowed"]:
+            sub_res = await self.db.execute(select(Subscription).where(Subscription.user_id == user_id))
+            trial = sub_res.scalar_one_or_none()
+            beta = trial and isinstance(trial.extra_data, dict) and trial.extra_data.get("plan") == "beta_trial"
+            if not beta and self._is_active_trial(trial):
+                daily_used = await self._get_daily_message_count(user_id)
+                if daily_used >= 100:
+                    return {
+                        "allowed": False,
+                        "reason": "Daily trial message limit reached (100/day).",
+                        "usage": {**status, "daily_used": daily_used, "daily_limit": 100},
+                        "current_tier": "trial",
+                        "upgrade_required": True,
+                    }
+
         if not status["allowed"]:
             tier = await self._get_user_tier(user)
             tier_info = get_tier_info(tier)
@@ -484,10 +609,7 @@ class SubscriptionService:
         from app.core.subscription_plans import calculate_overage_cost
         
         # Get user and usage
-        result = await self.db.execute(
-            select(User).where(User.id == user_id)
-        )
-        user = result.scalar_one_or_none()
+        user = await self._get_user_with_rls(user_id)
         
         if not user:
             raise ValueError("User not found")
@@ -554,10 +676,7 @@ class SubscriptionService:
     
     async def get_usage_percentage(self, user_id: UUID) -> Dict[str, float]:
         """Get usage as percentage of limits."""
-        result = await self.db.execute(
-            select(User).where(User.id == user_id)
-        )
-        user = result.scalar_one_or_none()
+        user = await self._get_user_with_rls(user_id)
         
         if not user:
             return {}
@@ -571,6 +690,9 @@ class SubscriptionService:
             used = usage.get(resource, 0)
             limit = limits.get(resource, 0)
             
+            detail = usage.get("quota", {}).get(resource)
+            if detail:
+                used, limit = detail["occupied"], detail["limit"]
             if limit == 0 or limit == 999999:
                 percentages[resource] = 0.0
             else:

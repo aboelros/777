@@ -8,8 +8,10 @@ from app.core.config import settings
 
 async def check_data():
     # Use the DB URL from the environment
-    db_url = "postgresql+asyncpg://postgres:10052008mariem@vjdbthhdyemeugyhucoq.pooler.supabase.com:5432/postgres"
-    print(f"Connecting to: {db_url.split('@')[-1]}")
+    db_url = os.getenv("APP_DATABASE_URL")
+    if not db_url:
+        raise RuntimeError("APP_DATABASE_URL is required")
+    print("Checking database content")
     
     engine = create_async_engine(db_url)
     try:

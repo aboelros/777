@@ -17,7 +17,12 @@ from app.core.config import settings
 
 # Database setup
 # Note: statement_cache_size=0 is required for pgbouncer (Supabase)
-DATABASE_URL = "postgresql+asyncpg://postgres.mrwmqimafmpywckflpoi:ana_b7b_noranty@aws-1-eu-west-1.pooler.supabase.com:6543/postgres"
+DATABASE_URL = os.getenv("SEED_DEMO_DATABASE_URL")
+if os.getenv("ALLOW_DEMO_SEED") != "1" or not DATABASE_URL:
+    raise RuntimeError("Explicit ALLOW_DEMO_SEED=1 and SEED_DEMO_DATABASE_URL are required")
+DEMO_USER_PASSWORD = os.getenv("DEMO_USER_PASSWORD")
+if not DEMO_USER_PASSWORD:
+    raise RuntimeError("DEMO_USER_PASSWORD is required")
 engine = create_async_engine(
     DATABASE_URL,
     connect_args={"statement_cache_size": 0}
@@ -42,7 +47,7 @@ async def seed_demo_data():
             if not user:
                 user = User(
                     email="test@aisales.local",
-                    password_hash=get_password_hash("AiSales2024!Demo"),
+                    password_hash=get_password_hash(DEMO_USER_PASSWORD),
                     name="Meta Reviewer",
                     role=UserRole.ADMIN,
                     is_active=True

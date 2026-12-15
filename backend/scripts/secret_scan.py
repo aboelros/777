@@ -21,6 +21,7 @@ SKIP_DIRS = frozenset({
 
 SCAN_EXTENSIONS = frozenset({
     ".py", ".sql", ".yml", ".yaml", ".json", ".sh", ".bash", ".ps1",
+    ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx",
 })
 
 IMMUTABLE_MIGRATION_REVISIONS = frozenset({
@@ -34,6 +35,10 @@ _PLACEHOLDER_MARKERS = (
 )
 
 RULES: Tuple[Tuple[str, re.Pattern[str]], ...] = (
+    (
+        "vercel_api_token",
+        re.compile(r"\bvcp_[A-Za-z0-9]{20,}\b"),
+    ),
     (
         "sql_role_password",
         re.compile(
@@ -93,22 +98,40 @@ def scan_text(text: str, rel_path: str) -> List[SecretFinding]:
     findings: List[SecretFinding] = []
     classification = classify_path(rel_path)
 
+    in_forbidden_secret_list = False
     for idx, line in enumerate(text.splitlines(), 1):
+        if "FORBIDDEN_SECRETS = new Set([" in line:
+            in_forbidden_secret_list = True
         for rule_name, pattern in RULES:
             for match in pattern.finditer(line):
+                if rule_name == "default_placeholder_credential" and in_forbidden_secret_list:
+                    continue
+                if rule_name == "default_placeholder_credential" and line.lstrip().startswith("#"):
+                    continue
+                if (rel_path.replace("\\", "/") == "backend/scripts/secret_scan.py"
+                        and rule_name == "default_placeholder_credential"
+                        and line.lstrip().startswith('r"(?i)\\b(?:scheduler_local_pwd_123')):
+                    continue
                 secret_val = next((g for g in match.groups() if g is not None), match.group(0)) if match.lastindex else match.group(0)
                 if rule_name != "default_placeholder_credential" and _is_benign_placeholder(secret_val):
                     continue
+                finding_classification = classification
+                if rule_name == "dsn_embedded_credential" and rel_path.replace("\\", "/").startswith(".github/workflows/"):
+                    host_match = re.match(r"([^:/?\s\"']+)", line[match.end():])
+                    if host_match and host_match.group(1).lower() in {"localhost", "127.0.0.1", "postgres", "db"}:
+                        finding_classification = "test_fixture"
                 redacted = line.replace(secret_val, "<REDACTED>").strip()
                 findings.append(
                     SecretFinding(
                         path=rel_path.replace("\\", "/"),
                         line=idx,
                         rule=rule_name,
-                        classification=classification,
+                        classification=finding_classification,
                         redacted_preview=redacted[:160],
                     )
                 )
+        if in_forbidden_secret_list and "]);" in line:
+            in_forbidden_secret_list = False
     return findings
 
 
@@ -150,7 +173,9 @@ def main(argv: List[str] | None = None) -> int:
     scan_roots = (
         [repo_root / t for t in args.targets]
         if args.targets
-        else [repo_root / "backend" / "app", repo_root / "backend" / "alembic" / "versions"]
+        else [repo_root / "backend" / "app", repo_root / "backend" / "alembic" / "versions",
+              repo_root / "check_deploy.py", repo_root / "find_beryl.py",
+              repo_root / "check_projects.py"]
     )
     results: List[SecretFinding] = []
     for target in scan_roots:

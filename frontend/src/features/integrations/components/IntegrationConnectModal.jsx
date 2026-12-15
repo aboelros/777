@@ -144,7 +144,7 @@ export default function IntegrationConnectModal({
                     />
                     <Input
                       label="Gateway Service URL (Optional)"
-                      placeholder="https://ai-sales-bot-whatsapp-vdr6.onrender.com"
+                      placeholder="https://your-gateway.example.com"
                       value={credentials.base_url || ''}
                       onChange={(e) => setCredentials({ ...credentials, base_url: e.target.value, whatsapp_provider: 'baileys' })}
                     />

@@ -10,6 +10,7 @@ from app.domains.projects.models import Project
 from app.domains.crm.models import PipelineStage, Deal
 from app.core.database import AsyncSessionLocal
 from app.core.security import create_access_token
+from tests.db_test_config import set_tenant_seed_context
 
 @pytest.mark.asyncio
 async def test_crm_deal_pipeline_security():
@@ -26,17 +27,28 @@ async def test_crm_deal_pipeline_security():
     deal_b_id = uuid4()
 
     async with AsyncSessionLocal() as db:
+        await set_tenant_seed_context(db, user_id=user_a_id, project_id=project_a_id)
         user_a = User(id=user_a_id, email=f"test_a_{user_a_id}@example.com", password_hash="hash", role="admin")
         project_a = Project(id=project_a_id, owner_id=user_a_id, project_code=f"PRJ_A_{project_a_id}", name="Project A", timezone="UTC")
         stage_a = PipelineStage(id=stage_a_id, project_id=project_a_id, name="Stage A", index=0)
         deal_a = Deal(id=deal_a_id, project_id=project_a_id, stage_id=stage_a_id, title="Deal A", value=100)
+        db.add(user_a)
+        await db.flush()
+        db.add(project_a)
+        await db.flush()
+        db.add_all([stage_a, deal_a])
+        await db.flush()
 
+        await set_tenant_seed_context(db, user_id=user_b_id, project_id=project_b_id)
         user_b = User(id=user_b_id, email=f"test_b_{user_b_id}@example.com", password_hash="hash", role="admin")
         project_b = Project(id=project_b_id, owner_id=user_b_id, project_code=f"PRJ_B_{project_b_id}", name="Project B", timezone="UTC")
         stage_b = PipelineStage(id=stage_b_id, project_id=project_b_id, name="Stage B", index=0)
         deal_b = Deal(id=deal_b_id, project_id=project_b_id, stage_id=stage_b_id, title="Deal B", value=200)
-
-        db.add_all([user_a, project_a, stage_a, deal_a, user_b, project_b, stage_b, deal_b])
+        db.add(user_b)
+        await db.flush()
+        db.add(project_b)
+        await db.flush()
+        db.add_all([stage_b, deal_b])
         await db.commit()
 
     token_a = create_access_token({'sub': str(user_a_id)})
@@ -83,6 +95,7 @@ async def test_crm_deal_pipeline_security():
         # Verify db state didn't change (Case D confirmation)
         from sqlalchemy import select
         async with AsyncSessionLocal() as db:
+            await set_tenant_seed_context(db, project_id=project_b_id)
             result = await db.execute(select(Deal).where(Deal.id == deal_b_id))
             deal_b_check = result.scalar_one()
             assert deal_b_check.value == 200
@@ -103,13 +116,21 @@ async def test_crm_repository_predicates():
     deal_b_id = uuid4()
     
     async with AsyncSessionLocal() as db:
+        await set_tenant_seed_context(db, user_id=user_id, project_id=project_id)
         user = User(id=user_id, email=f"test_repo_{user_id}@example.com", password_hash="hash", role="admin")
         project = Project(id=project_id, owner_id=user_id, project_code=f"PRJ_C_{project_id}", name="Project C", timezone="UTC")
+        db.add(user)
+        await db.flush()
+        db.add(project)
+        await db.flush()
+
+        await set_tenant_seed_context(db, user_id=user_id, project_id=project_b_id)
         project_b = Project(id=project_b_id, owner_id=user_id, project_code=f"PRJ_D_{project_b_id}", name="Project D", timezone="UTC")
         stage_b = PipelineStage(id=uuid4(), project_id=project_b_id, name="Stage D", index=0)
         deal_b = Deal(id=deal_b_id, project_id=project_b_id, stage_id=stage_b.id, title="Deal D", value=100)
-        
-        db.add_all([user, project, project_b, stage_b, deal_b])
+        db.add(project_b)
+        await db.flush()
+        db.add_all([stage_b, deal_b])
         await db.commit()
         
     # Test repo directly (Case G - Repository predicate verification)

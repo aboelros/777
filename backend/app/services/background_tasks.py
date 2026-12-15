@@ -8,8 +8,7 @@ from datetime import datetime
 import structlog
 from sqlalchemy.ext.asyncio import AsyncSession
 
-
-from app.core.database import AsyncSessionLocal
+from app.core.scheduler_session import scheduler_discovery_session
 from app.services.smart_tracker import SmartTrackerService
 
 logger = structlog.get_logger(__name__)
@@ -23,7 +22,7 @@ async def run_smart_tracker():
     
     while True:
         try:
-            async with AsyncSessionLocal() as db:
+            async with scheduler_discovery_session() as db:
                 logger.info("Running Smart Tracker check...")
                 tracker = SmartTrackerService(db)
                 await tracker.run_checks()

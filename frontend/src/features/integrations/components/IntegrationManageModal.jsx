@@ -5,6 +5,7 @@ import Input from '@/components/ui/Input';
 
 export default function IntegrationManageModal({
   show,
+  channels = [],
   isEditing,
   formData,
   setFormData,
@@ -42,14 +43,11 @@ export default function IntegrationManageModal({
                 required
               >
                 <option value="">Select provider</option>
-                <option value="shopify">Shopify</option>
-                <option value="whatsapp">WhatsApp</option>
-                <option value="telegram">Telegram</option>
-                <option value="facebook">Facebook</option>
-                <option value="instagram">Instagram</option>
-                <option value="discord">Discord</option>
-                <option value="tiktok">TikTok</option>
-                <option value="custom">Custom Webhook</option>
+                {channels.map((provider) => (
+                  <option key={provider} value={provider}>
+                    {provider === 'whatsapp' ? 'WhatsApp' : provider === 'instagram' ? 'Instagram' : provider === 'facebook' ? 'Facebook Messenger' : provider}
+                  </option>
+                ))}
               </select>
             </div>
 

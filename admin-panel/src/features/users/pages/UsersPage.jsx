@@ -12,12 +12,28 @@ import UserTable from '../components/UserTable';
 import UserModal from '../components/UserModal';
 import ResetPasswordModal from '../components/ResetPasswordModal';
 import UserDetailDrawer from '../components/UserDetailDrawer';
+import InviteUserModal from '../components/InviteUserModal';
 
 export default function UsersPage() {
   const [search, setSearch] = useState('');
-  const { users, loading, error, createUser, updateUser, resetPassword, deleteUser } = useUsers(search);
+  const [page, setPage] = useState(1);
+  const {
+    users,
+    invitations,
+    loading,
+    error,
+    fetchInvitations,
+    createUser,
+    updateUser,
+    resetPassword,
+    deleteUser,
+    inviteUser,
+    resendInvitation,
+    revokeInvitation,
+  } = useUsers(search, page);
 
   const [modalState, setModalState] = useState({ isOpen: false, user: null });
+  const [inviteOpen, setInviteOpen] = useState(false);
   const [resetModalState, setResetModalState] = useState({ isOpen: false, user: null });
   const [inspectState, setInspectState] = useState({ isOpen: false, user: null });
 
@@ -52,13 +68,24 @@ export default function UsersPage() {
           </p>
         </div>
 
-        <Button
-          variant="primary"
-          icon={Plus}
-          onClick={() => setModalState({ isOpen: true, user: null })}
-        >
-          New Merchant
-        </Button>
+        <div style={{ display: 'flex', gap: '0.65rem' }}>
+          <Button
+            variant="secondary"
+            onClick={() => {
+              fetchInvitations();
+              setInviteOpen(true);
+            }}
+          >
+            Send Invitation
+          </Button>
+          <Button
+            variant="primary"
+            icon={Plus}
+            onClick={() => setModalState({ isOpen: true, user: null })}
+          >
+            New Merchant
+          </Button>
+        </div>
       </div>
 
       {error && (
@@ -75,7 +102,10 @@ export default function UsersPage() {
               icon={Search}
               placeholder="Search by name or email address..."
               value={search}
-              onChange={(e) => setSearch(e.target.value)}
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setPage(1);
+              }}
             />
           </div>
         </div>
@@ -88,6 +118,18 @@ export default function UsersPage() {
           onResetPassword={(u) => setResetModalState({ isOpen: true, user: u })}
           onDeactivate={handleDeactivate}
         />
+
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '0.85rem 1.25rem', borderTop: '1px solid var(--border)', fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
+          <span>Page {page} · {users.length} shown</span>
+          <div style={{ display: 'flex', gap: '0.5rem' }}>
+            <Button variant="secondary" size="sm" disabled={page <= 1 || loading} onClick={() => setPage((p) => Math.max(1, p - 1))}>
+              Previous
+            </Button>
+            <Button variant="secondary" size="sm" disabled={users.length < 50 || loading} onClick={() => setPage((p) => p + 1)}>
+              Next
+            </Button>
+          </div>
+        </div>
       </Card>
 
       {/* Modals */}
@@ -111,6 +153,15 @@ export default function UsersPage() {
         user={inspectState.user}
         onEdit={(u) => setModalState({ isOpen: true, user: u })}
         onResetPassword={(u) => setResetModalState({ isOpen: true, user: u })}
+      />
+
+      <InviteUserModal
+        isOpen={inviteOpen}
+        onClose={() => setInviteOpen(false)}
+        onInvite={inviteUser}
+        invitations={invitations}
+        onResend={resendInvitation}
+        onRevoke={revokeInvitation}
       />
     </div>
   );

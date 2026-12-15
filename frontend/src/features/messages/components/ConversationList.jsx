@@ -108,10 +108,7 @@ export default function ConversationList({
               const ChannelIcon = CHANNEL_ICONS[conv.channel] || MessageSquare;
               const chColor = CHANNEL_COLORS[conv.channel] || 'text-slate-400';
               const isSelected = selectedId === conv.id;
-              const avatarSrc =
-                conv.customer_avatar ||
-                conv.avatar_url ||
-                `https://i.pravatar.cc/150?u=${encodeURIComponent(conv.customer_name || conv.id || 'user')}`;
+              const avatarSrc = conv.customer_avatar || conv.avatar_url || null;
 
               return (
                 <div

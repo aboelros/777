@@ -22,11 +22,12 @@ async def check_database():
     
     try:
         # Create engine
-        db_url = settings.DATABASE_URL.replace("localhost", "127.0.0.1")
+        db_url = settings.DATABASE_URL
         if not db_url:
-             db_url = "postgresql+asyncpg://aisales:changeme@127.0.0.1:5432/aisales"
+            raise RuntimeError("DATABASE_URL is required")
+        db_url = db_url.replace("localhost", "127.0.0.1")
         
-        print(f"🔌 Connecting to: {db_url.split('@')[-1]}")
+        print("Checking database connection")
         engine = create_async_engine(db_url, echo=False)
         
         # Test connection

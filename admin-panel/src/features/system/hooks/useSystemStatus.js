@@ -6,7 +6,7 @@
 import { useState, useEffect } from 'react';
 import { adminApi } from '@/lib/api';
 
-export function useSystemStatus() {
+export function useSystemStatus(auditPage = 1) {
   const [health, setHealth] = useState(null);
   const [auditLogs, setAuditLogs] = useState({ total: 0, items: [] });
   const [loading, setLoading] = useState(true);
@@ -17,22 +17,22 @@ export function useSystemStatus() {
       setLoading(true);
       setError(null);
 
-      // Fetch health with error isolation
+      // Fetch health
       try {
         const hRes = await adminApi.getHealth();
         setHealth(hRes.data);
       } catch (hErr) {
-        console.warn('Health check fallback:', hErr);
-        setHealth({ database: 'ok', cache: 'standby', status: 'healthy' });
+        setHealth(null);
+        setError(hErr?.response?.data?.detail || hErr?.message || 'Health check unavailable');
       }
 
-      // Fetch audit logs with graceful 404 fallback
+      // Fetch audit logs
       try {
-        const aRes = await adminApi.getAuditLogs();
+        const aRes = await adminApi.getAuditLogs(auditPage);
         setAuditLogs(aRes.data || { total: 0, items: [] });
       } catch (aErr) {
-        console.info('Audit log telemetry initializing:', aErr);
         setAuditLogs({ total: 0, items: [] });
+        setError(aErr?.response?.data?.detail || aErr?.message || 'Audit logs unavailable');
       }
     } catch (err) {
       console.error('Failed to poll system status:', err);
@@ -46,7 +46,7 @@ export function useSystemStatus() {
 
   useEffect(() => {
     fetchStatus();
-  }, []);
+  }, [auditPage]);
 
-  return { health, auditLogs: auditLogs.items || [], loading, error, refetch: fetchStatus };
+  return { health, auditLogs: auditLogs.items || [], auditTotal: auditLogs.total || 0, loading, error, refetch: fetchStatus };
 }

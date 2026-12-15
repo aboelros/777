@@ -231,11 +231,11 @@ You will need two separate Supabase projects (or one project with logically sepa
 
 **Auth Database (Project 1)**
 - Tracks users, auth sessions, JWT blocklists, and security-critical elements.
-- Connection string format: `postgresql+asyncpg://postgres:[password]@db.gznafnmgtrgtlxzxxbzy.supabase.co:5432/postgres`
+- Connection string format: `postgresql+asyncpg://postgres:[password]@db.YOUR_PROJECT_REF.supabase.co:5432/postgres`
 
 **App Database (Project 2)**
 - Tracks projects, AI chat logs, chatbot memory, analytics, and billing records.
-- Connection string format: `postgresql+asyncpg://postgres:[password]@db.vjdbthhdyemeugyhucoq.supabase.co:5432/postgres`
+- Connection string format: `postgresql+asyncpg://postgres:[password]@db.YOUR_PROJECT_REF.supabase.co:5432/postgres`
 
 *(Note: Replace `[password]` with your actual Supabase database passwords. Ensure you are using the `+asyncpg` dialect for asynchronous SQLAlchemy support).*
 
@@ -502,4 +502,3 @@ Ensure you provide your exact ENVIRONMENT variables (excluding sensitive values 
 - **v1.0.0**: Initial aggregation of legacy documentation.
 - **v1.0.1**: Added Render and Vercel specifics.
 - **v1.0.2**: Added Gemini multi-key rotation specifications.
-

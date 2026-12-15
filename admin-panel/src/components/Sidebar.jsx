@@ -14,6 +14,7 @@ import {
   Webhook,
   Activity,
   Settings,
+  Sliders,
   LogOut,
   X,
 } from 'lucide-react';
@@ -24,6 +25,7 @@ const navItems = [
   { name: 'Overview', path: '/', icon: LayoutDashboard },
   { name: 'Users & RBAC', path: '/users', icon: Users },
   { name: 'Store Fleet', path: '/projects', icon: Store },
+  { name: 'Integration Control', path: '/integrations', icon: Sliders },
   { name: 'Billing & MRR', path: '/billing', icon: CreditCard },
   { name: 'AI Telemetry', path: '/ai-fleet', icon: Bot },
   { name: 'Webhooks', path: '/webhooks', icon: Webhook },

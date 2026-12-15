@@ -18,12 +18,15 @@ if (-Not (Test-Path $envFile)) {
 $envContent = Get-Content $envFile -Raw
 
 # Supabase Database URLs
-$authDbUrl = "postgresql+asyncpg://postgres:10052008mariem@db.gznafnmgtrgtlxzxxbzy.supabase.co:5432/postgres"
-$appDbUrl = "postgresql+asyncpg://postgres:10052008mariem@db.vjdbthhdyemeugyhucoq.supabase.co:5432/postgres"
+$authDbUrl = $env:AUTH_DATABASE_URL
+$appDbUrl = $env:APP_DATABASE_URL
+if ([string]::IsNullOrWhiteSpace($authDbUrl) -or [string]::IsNullOrWhiteSpace($appDbUrl)) {
+    throw "Set AUTH_DATABASE_URL and APP_DATABASE_URL in the process environment before running this script."
+}
 
 Write-Host "Database Configuration:" -ForegroundColor Cyan
-Write-Host "  AUTH DB: gznafnmgtrgtlxzxxbzy.supabase.co" -ForegroundColor White
-Write-Host "  APP DB:  vjdbthhdyemeugyhucoq.supabase.co" -ForegroundColor White
+Write-Host "  AUTH DB: supplied via AUTH_DATABASE_URL" -ForegroundColor White
+Write-Host "  APP DB:  supplied via APP_DATABASE_URL" -ForegroundColor White
 Write-Host ""
 
 # Update AUTH_DATABASE_URL

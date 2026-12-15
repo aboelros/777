@@ -111,6 +111,8 @@ async def test_gateway_blocks_db_discovery_before_auth(monkeypatch: pytest.Monke
     from app.core.config import settings
     from app.services.webhook_gateway import WebhookGateway
 
+    # Isolate historical Telegram authentication from the Closed Beta channel gate.
+    monkeypatch.setattr("app.services.integration_policy_service.require_release_channel", lambda _channel: None)
     monkeypatch.setattr(settings, "TELEGRAM_WEBHOOK_SECRET", "tg_secret_123", raising=False)
     db = MagicMock()
     db.execute = AsyncMock()
@@ -184,7 +186,7 @@ def test_migration_source_security_definer_invariants() -> None:
     grant_create = "GRANT CREATE ON SCHEMA public TO automio_webhook_resolver;"
     grant_role = "GRANT automio_webhook_resolver TO %I WITH INHERIT FALSE, SET TRUE"
     alter_owner = "ALTER FUNCTION public.resolve_webhook_project_id(text, text, text[]) OWNER TO automio_webhook_resolver;"
-    revoke_role = "REVOKE automio_webhook_resolver FROM %I"
+    revoke_role = "REVOKE SET OPTION FOR automio_webhook_resolver FROM %I"
     revoke_create = "REVOKE CREATE ON SCHEMA public FROM automio_webhook_resolver;"
     for stmt in (grant_create, grant_role, alter_owner, revoke_role, revoke_create):
         assert stmt in src

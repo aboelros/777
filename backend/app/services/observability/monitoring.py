@@ -2,7 +2,7 @@
 Observability Service
 Distributed tracing, metrics collection, and logging aggregation.
 """
-from typing import Dict, Any, Optional
+from typing import Dict, Any, Optional, List
 import time
 import uuid
 from datetime import datetime

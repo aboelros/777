@@ -15,25 +15,32 @@ import pytest
 from sqlalchemy import String, Text, DateTime
 from sqlalchemy.dialects.postgresql import UUID, JSONB
 
-# Configure safe test environment to permit in-memory schema inspection
-os.environ["TESTING"] = "true"
-os.environ["TEST_DATABASE_URL"] = "postgresql+asyncpg://mock:mock@localhost:5432/mock_test"
-os.environ["APPROVED_TEST_DATABASE_URL"] = "postgresql+asyncpg://mock:mock@localhost:5432/mock_test"
-os.environ["REQUIRE_TEST_DB_EXPLICIT_AUTHORIZATION"] = "true"
 
-from app.core.config import get_settings
-get_settings.cache_clear()
+@pytest.fixture(autouse=True)
+def _isolated_mock_test_env(monkeypatch: pytest.MonkeyPatch):
+    """Scope mock test env strictly to each test without mutating process env at import time."""
+    monkeypatch.setenv("TESTING", "true")
+    monkeypatch.setenv("REQUIRE_TEST_DB_EXPLICIT_AUTHORIZATION", "true")
+    if not os.environ.get("TEST_DATABASE_URL"):
+        mock_url = "postgresql+asyncpg://automio_app:mock@localhost:5432/mock_test"
+        monkeypatch.setenv("TEST_DATABASE_URL", mock_url)
+        monkeypatch.setenv("APPROVED_TEST_DATABASE_URL", mock_url)
+    from app.core.config import get_settings
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
 
-# Import models via legacy proxy to populate the complete registry in order
-import app.db.models
-from app.core.database import Base
-from app.domains.ai.models import BotActivity
-from app.domains.projects.models import Project
-from app.domains.customers.models import CustomerProfile
+
+def _load_models():
+    import app.db.models
+    from app.core.database import Base
+    from app.domains.ai.models import BotActivity
+    return Base, BotActivity
 
 
 def test_bot_activity_table_name():
     """Verify that BotActivity maps to table 'bot_activities'."""
+    Base, BotActivity = _load_models()
     assert BotActivity.__tablename__ == "bot_activities"
     assert BotActivity.__table__.name == "bot_activities"
     assert "bot_activities" in Base.metadata.tables
@@ -41,6 +48,7 @@ def test_bot_activity_table_name():
 
 def test_bot_activity_columns_schema():
     """Verify exact column definitions matching migration 034157d2ccf7."""
+    _, BotActivity = _load_models()
     columns = BotActivity.__table__.columns
 
     # Verify column existence
@@ -94,6 +102,7 @@ def test_bot_activity_columns_schema():
 
 def test_bot_activity_foreign_keys():
     """Verify foreign key target columns and ondelete behaviors."""
+    _, BotActivity = _load_models()
     columns = BotActivity.__table__.columns
 
     # project_id -> projects.id (CASCADE)
@@ -111,6 +120,7 @@ def test_bot_activity_foreign_keys():
 
 def test_bot_activity_composite_index():
     """Verify composite index idx_bot_activity_project on (project_id, created_at)."""
+    _, BotActivity = _load_models()
     indexes = {idx.name: idx for idx in BotActivity.__table__.indexes}
     assert "idx_bot_activity_project" in indexes
 
@@ -121,12 +131,14 @@ def test_bot_activity_composite_index():
 
 def test_bot_activity_import_via_legacy_proxy():
     """Verify backward compatibility import via app.db.models."""
+    _, BotActivity = _load_models()
     from app.db.models import BotActivity as ProxiedBotActivity
     assert ProxiedBotActivity is BotActivity
 
 
 def test_bot_activity_instantiation_and_repr():
     """Verify in-memory model instantiation and string representation."""
+    _, BotActivity = _load_models()
     act_id = uuid4()
     proj_id = uuid4()
     activity = BotActivity(

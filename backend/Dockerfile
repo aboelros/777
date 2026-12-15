@@ -34,6 +34,9 @@ FROM base as production
 # Create non-root user
 RUN useradd -m -u 1000 appuser
 
+# Create writable directory for Celery Beat schedule
+RUN mkdir -p /app/celerybeat && chown -R appuser:appuser /app/celerybeat
+
 # Copy application code
 COPY --chown=appuser:appuser . .
 

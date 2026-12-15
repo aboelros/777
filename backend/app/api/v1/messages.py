@@ -7,7 +7,7 @@ from uuid import UUID
 from datetime import datetime, timedelta
 from fastapi import APIRouter, Depends, HTTPException, status, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, or_, and_, update
+from sqlalchemy import select, or_, and_, update, func, case
 from sqlalchemy.orm import joinedload, selectinload
 import structlog
 from app.core.config import settings
@@ -21,7 +21,7 @@ from app.domains.projects.models import Project, ProjectRole
 from app.domains.messages.models import Message, MessageDirection
 from app.domains.orders.models import Order
 from app.domains.customers.models import CustomerProfile
-from app.domains.messages.schemas import MessageSend, MessageResponse, ConversationSummary, ConversationMessage
+from app.domains.messages.schemas import MessageSend, MessageResponse, ConversationSummary, ConversationMessage, TakeoverRequest
 from app.domains.customers.schemas import CustomerProfileResponse
 from app.domains.messages.service import MessageService
 from app.core.uow import UnitOfWork
@@ -56,13 +56,42 @@ async def toggle_customer_ai(
     return await service.toggle_customer_ai(str(project_id), str(profile_id), enabled, context)
 
 
+@router.post("/{project_id}/customers/{profile_id}/takeover")
+async def activate_human_takeover(
+    project_id: UUID,
+    profile_id: UUID,
+    body: Optional[TakeoverRequest] = None,
+    context: TenantContext = Depends(get_tenant_context),
+    service: MessageService = Depends(get_message_service),
+) -> Any:
+    """Atomically transition conversation ownership to human control."""
+    return await service.toggle_customer_ai(
+        str(project_id), str(profile_id), enabled=False, context=context, reason=body.reason if body else None
+    )
+
+
+@router.post("/{project_id}/customers/{profile_id}/return-to-ai")
+async def return_to_ai_control(
+    project_id: UUID,
+    profile_id: UUID,
+    body: Optional[TakeoverRequest] = None,
+    context: TenantContext = Depends(get_tenant_context),
+    service: MessageService = Depends(get_message_service),
+) -> Any:
+    """Safely return conversation ownership to AI automation."""
+    return await service.toggle_customer_ai(
+        str(project_id), str(profile_id), enabled=True, context=context, reason=body.reason if body else None
+    )
+
+
 def _sanitize_name(name: Optional[str]) -> Optional[str]:
     if not name:
         return None
-    placeholders = ["Instagram User", "Facebook User", "Unknown", "User"]
-    if name.strip() in placeholders:
+    cleaned = name.strip()
+    placeholders = ["Instagram User", "Facebook User", "WhatsApp User", "Unknown", "User"]
+    if not cleaned or cleaned in placeholders:
         return None
-    return name.strip()
+    return cleaned
 
 
 def _get_api_base_url(request: Request) -> str:
@@ -119,7 +148,9 @@ def _resolve_conversation_id(msg: Message, customer_payload: Dict[str, Any]) -> 
     return f"message-{msg.id}"
 
 
-@router.post("/{project_id}/send", response_model=MessageResponse, status_code=status.HTTP_201_CREATED)
+from app.api.dependencies.subscription_check import check_message_limit
+
+@router.post("/{project_id}/send", response_model=MessageResponse, status_code=status.HTTP_201_CREATED, dependencies=[Depends(check_message_limit)])
 async def send_message(
     project_id: UUID,
     message_data: MessageSend,
@@ -202,13 +233,26 @@ async def get_conversations(
 
     # Resolve absolute URL base for avatars
     base_url = _get_api_base_url(request)
+    orphan_customers = await _prefetch_orphan_customers(db, project_id, messages, include_email=True)
 
     for msg in messages:
         try:
             customer_payload = _resolve_customer_payload(msg)
             conversation_id = _resolve_conversation_id(msg, customer_payload)
 
+            real_name = None
+            customer_email = None
+            customer_phone = None
+            customer_avatar = None
+            customer_profile_id = None
+            overall_sentiment = None
             is_vip = False
+            prof_ai_enabled: Optional[bool] = None
+            prof_ownership_state = "AI_ACTIVE"
+            prof_assigned_agent_id = None
+            prof_assigned_agent_name = None
+            prof_takeover_at = None
+            prof_takeover_version = 1
 
             # --- HISTORICAL RECONCILIATION ---
             # If the database foreign key is missing, try a dynamic lookup
@@ -217,18 +261,7 @@ async def get_conversations(
             if not current_customer:
                 platform_id = customer_payload.get("id") or customer_payload.get("customer_id")
                 if platform_id:
-                    # Try to find the profile in the DB by its platform identity
-                    # We search platform_accounts JSONB or basic fields
-                    lookup_query = select(CustomerProfile).where(
-                        CustomerProfile.project_id == project_id,
-                        or_(
-                            CustomerProfile.customer_id == str(platform_id),
-                            CustomerProfile.phone == str(platform_id),
-                            CustomerProfile.email == str(platform_id)
-                        )
-                    )
-                    lookup_res = await db.execute(lookup_query)
-                    current_customer = lookup_res.scalar_one_or_none()
+                    current_customer = orphan_customers.get(str(platform_id))
 
             try:
                 if current_customer:
@@ -238,9 +271,16 @@ async def get_conversations(
                     customer_avatar = current_customer.avatar_url
                     customer_profile_id = str(current_customer.id)
                     overall_sentiment = current_customer.overall_sentiment
-                    is_vip = current_customer.is_vip
+                    is_vip = bool(current_customer.is_vip)
+                    extra = dict(current_customer.extra_data or {})
+                    takeover_flag = (not bool(current_customer.ai_enabled)) or bool(extra.get("human_takeover"))
+                    prof_ai_enabled = not takeover_flag
+                    prof_ownership_state = extra.get("ownership_state") or ("HUMAN_ACTIVE" if takeover_flag else "AI_ACTIVE")
+                    prof_assigned_agent_id = extra.get("assigned_agent_id")
+                    prof_assigned_agent_name = extra.get("assigned_agent_name")
+                    prof_takeover_at = extra.get("last_takeover_at")
+                    prof_takeover_version = int(extra.get("takeover_version", 1))
             except Exception:
-                # Relationship access error
                 pass
 
             convo = conversations.get(conversation_id)
@@ -261,7 +301,6 @@ async def get_conversations(
                         base_url
                     ),
                     "customer_id": (customer_payload.get("customer_id") if customer_payload else None)
-                    or customer_payload.get("customer_id")
                     or customer_payload.get("id")
                     or customer_payload.get("phone")
                     or customer_payload.get("email"),
@@ -271,7 +310,12 @@ async def get_conversations(
                     "unread_count": 0,
                     "total_messages": 0,
                     "ai_messages": 0,
-                    "ai_enabled": False,
+                    "ai_enabled": prof_ai_enabled if prof_ai_enabled is not None else True,
+                    "ownership_state": prof_ownership_state,
+                    "assigned_agent_id": prof_assigned_agent_id,
+                    "assigned_agent_name": prof_assigned_agent_name,
+                    "takeover_at": prof_takeover_at,
+                    "takeover_version": prof_takeover_version,
                     "recipient": customer_payload or {},
                     "profile_id": customer_profile_id or customer_payload.get("profile_id"),
                     "overall_sentiment": overall_sentiment,
@@ -282,7 +326,6 @@ async def get_conversations(
             convo["total_messages"] += 1
             if msg.ai_generated:
                 convo["ai_messages"] += 1
-                convo["ai_enabled"] = True
 
             if msg.direction == MessageDirection.INBOUND and not msg.is_read:
                 convo["unread_count"] += 1
@@ -295,13 +338,13 @@ async def get_conversations(
                 convo["last_message"] = msg.content
                 convo["channel"] = msg.platform or msg.provider or convo["channel"]
 
-                # Update name if we found a better one (e.g. from profile)
-                if real_name:
-                    convo["customer_name"] = real_name
+                sanitized_real = _sanitize_name(real_name)
+                if sanitized_real:
+                    convo["customer_name"] = sanitized_real
                 elif not convo["customer_name"]:
                     convo["customer_name"] = (
-                        customer_payload.get("name")
-                        or customer_payload.get("customer_name")
+                        _sanitize_name(customer_payload.get("name"))
+                        or _sanitize_name(customer_payload.get("customer_name"))
                     )
 
                 convo["customer_email"] = (
@@ -311,20 +354,24 @@ async def get_conversations(
                     customer_phone or customer_payload.get("phone") or convo["customer_phone"]
                 )
                 convo["customer_avatar"] = (
-                    customer_avatar or convo["customer_avatar"]
+                    _to_absolute_url(customer_avatar, base_url) or convo["customer_avatar"]
                 )
                 convo["customer_id"] = (
                     customer_payload.get("customer_id")
-                    or customer_payload.get("customer_id")
                     or customer_payload.get("id")
                     or convo["customer_id"]
                 )
                 if msg.order_id:
                     convo["order_id"] = str(msg.order_id)
 
-                # Update profile_id if available
                 if customer_profile_id:
                     convo["profile_id"] = customer_profile_id
+                    convo["ai_enabled"] = prof_ai_enabled if prof_ai_enabled is not None else convo["ai_enabled"]
+                    convo["ownership_state"] = prof_ownership_state
+                    convo["assigned_agent_id"] = prof_assigned_agent_id
+                    convo["assigned_agent_name"] = prof_assigned_agent_name
+                    convo["takeover_at"] = prof_takeover_at
+                    convo["takeover_version"] = prof_takeover_version
                 elif not convo["profile_id"] and customer_payload.get("profile_id"):
                     convo["profile_id"] = customer_payload.get("profile_id")
 
@@ -385,6 +432,11 @@ async def get_conversations(
                 profile_id=data["profile_id"],
                 overall_sentiment=data["overall_sentiment"],
                 is_vip=data["is_vip"],
+                ownership_state=data.get("ownership_state", "AI_ACTIVE"),
+                assigned_agent_id=data.get("assigned_agent_id"),
+                assigned_agent_name=data.get("assigned_agent_name"),
+                takeover_at=data.get("takeover_at"),
+                takeover_version=data.get("takeover_version", 1),
             )
             summaries.append(summary)
         except Exception as e:
@@ -416,20 +468,37 @@ async def get_conversation_messages(
 ) -> Any:
     """Return messages belonging to the resolved conversation identifier."""
     repo = MessageRepository(db)
-    messages = await repo.get_recent_messages_by_context(
-        context=context,
-        provider=provider,
-        days=days,
-        limit=limit
-    )
-
     matched: List[Message] = []
-    for msg in messages:
-        payload = _resolve_customer_payload(msg)
-        if _resolve_conversation_id(msg, payload) == conversation_id:
-            matched.append(msg)
-
-    matched.sort(key=lambda item: item.created_at or datetime.min)
+    try:
+        conv_uuid = UUID(conversation_id)
+        from sqlalchemy.orm import selectinload
+        from datetime import timedelta
+        start_date = datetime.utcnow() - timedelta(days=days)
+        stmt = (
+            select(Message)
+            .options(selectinload(Message.customer))
+            .where(
+                Message.project_id == context.project_id,
+                Message.customer_id == conv_uuid,
+                Message.created_at >= start_date,
+            )
+            .order_by(Message.created_at.asc())
+            .limit(limit)
+        )
+        res = await db.execute(stmt)
+        matched = list(res.scalars().all())
+    except ValueError:
+        messages = await repo.get_recent_messages_by_context(
+            context=context,
+            provider=provider,
+            days=days,
+            limit=limit
+        )
+        for msg in messages:
+            payload = _resolve_customer_payload(msg)
+            if _resolve_conversation_id(msg, payload) == conversation_id:
+                matched.append(msg)
+        matched.sort(key=lambda item: item.created_at or datetime.min)
 
     # --- BATCH SENDER RECONCILIATION ---
     # For all matched messages, ensure we have the latest name/avatar from the profile DB
@@ -437,26 +506,16 @@ async def get_conversation_messages(
     final_messages = []
     base_url = _get_api_base_url(request)
 
-    # Pre-fetch profiles for these messages to avoid N+1 lookups
-    # (Actually we rely on joinedload/selectinload if already linked,
-    # but for orphans we do individual lookups or a smart batch lookup if needed)
+    # Pre-fetch profiles for orphan messages in a single batch query to avoid N+1 lookups
+    orphan_customers = await _prefetch_orphan_customers(db, project_id, matched, include_email=False)
 
     for message in matched:
         msg_customer = message.customer
         if not msg_customer:
-            # Recompute payload to lookup profile
             c_payload = _resolve_customer_payload(message)
             p_id = c_payload.get("id") or c_payload.get("customer_id")
             if p_id:
-                l_query = select(CustomerProfile).where(
-                    CustomerProfile.project_id == project_id,
-                    or_(
-                        CustomerProfile.customer_id == str(p_id),
-                        CustomerProfile.phone == str(p_id)
-                    )
-                )
-                l_res = await db.execute(l_query)
-                msg_customer = l_res.scalar_one_or_none()
+                msg_customer = orphan_customers.get(str(p_id))
 
         # Build consistent sender object
         sender_info = {**(message.sender or {})}
@@ -526,15 +585,12 @@ async def get_conversation(
     project_id: UUID,
     order_id: UUID,
     request: Request,
-    user_id: str = Depends(get_current_user_id),
+    context: TenantContext = Depends(get_tenant_context),
     db: AsyncSession = Depends(get_db)
 ) -> Any:
     """
     Get full conversation thread for an order.
     """
-    # Verify project access
-    await verify_project_access(project_id, user_id, db)
-
     # Verify order exists
     result = await db.execute(
         select(Order)
@@ -568,55 +624,127 @@ async def get_conversation(
     return messages
 
 
+async def _prefetch_orphan_customers(
+    db: AsyncSession,
+    project_id: UUID,
+    messages: list[Message],
+    include_email: bool = False,
+) -> dict[str, CustomerProfile]:
+    """Batch-fetch CustomerProfile records for orphan messages to avoid N+1 queries."""
+    platform_ids: set[str] = set()
+    for msg in messages:
+        if not msg.customer:
+            payload = _resolve_customer_payload(msg)
+            pid = payload.get("id") or payload.get("customer_id")
+            if pid:
+                platform_ids.add(str(pid))
+
+    if not platform_ids:
+        return {}
+
+    pid_list = list(platform_ids)
+    filters = [
+        CustomerProfile.customer_id.in_(pid_list),
+        CustomerProfile.phone.in_(pid_list),
+    ]
+    if include_email:
+        filters.append(CustomerProfile.email.in_(pid_list))
+
+    res = await db.execute(
+        select(CustomerProfile).where(
+            CustomerProfile.project_id == project_id,
+            or_(*filters),
+        )
+    )
+    profiles = res.scalars().all()
+    lookup: dict[str, CustomerProfile] = {}
+    for prof in profiles:
+        if prof.customer_id:
+            lookup.setdefault(str(prof.customer_id), prof)
+        if prof.phone:
+            lookup.setdefault(str(prof.phone), prof)
+        if include_email and prof.email:
+            lookup.setdefault(str(prof.email), prof)
+    return lookup
+
+
 @router.get("/{project_id}/stats/summary")
 async def get_message_stats(
     project_id: UUID,
     days: int = Query(30, description="Number of days to analyze", ge=1, le=365),
-    user_id: str = Depends(get_current_user_id),
+    context: TenantContext = Depends(get_tenant_context),
     db: AsyncSession = Depends(get_db)
 ) -> Any:
     """
-    Get message statistics for a project.
+    Get message statistics for a project using SQL aggregation.
     """
-    # Verify project access
-    await verify_project_access(project_id, user_id, db)
+    now = datetime.utcnow()
+    start_date = now - timedelta(days=days)
 
-    start_date = datetime.utcnow() - timedelta(days=days)
-
-    # Total messages
-    result = await db.execute(
-        select(Message)
+    agg_stmt = (
+        select(
+            func.count(Message.id).label("total_messages"),
+            func.coalesce(
+                func.sum(case((Message.direction == MessageDirection.INBOUND, 1), else_=0)),
+                0,
+            ).label("inbound_count"),
+            func.coalesce(
+                func.sum(case((Message.direction == MessageDirection.OUTBOUND, 1), else_=0)),
+                0,
+            ).label("outbound_count"),
+            func.coalesce(
+                func.sum(case((Message.ai_generated.is_(True), 1), else_=0)),
+                0,
+            ).label("ai_generated_count"),
+            func.coalesce(
+                func.sum(
+                    case(
+                        (
+                            and_(
+                                Message.is_read.is_(False),
+                                Message.direction == MessageDirection.INBOUND,
+                            ),
+                            1,
+                        ),
+                        else_=0,
+                    )
+                ),
+                0,
+            ).label("unread_count"),
+            func.coalesce(func.sum(Message.ai_cost), 0).label("total_ai_cost"),
+        )
         .where(Message.project_id == project_id)
         .where(Message.created_at >= start_date)
     )
-    messages = result.scalars().all()
+    agg_row = (await db.execute(agg_stmt)).one()
 
-    total_messages = len(messages)
-    inbound_count = sum(1 for m in messages if m.direction == MessageDirection.INBOUND)
-    outbound_count = sum(1 for m in messages if m.direction == MessageDirection.OUTBOUND)
-    ai_generated_count = sum(1 for m in messages if m.ai_generated)
-    unread_count = sum(1 for m in messages if not m.is_read and m.direction == MessageDirection.INBOUND)
+    provider_stmt = (
+        select(Message.provider, func.count(Message.id))
+        .where(Message.project_id == project_id)
+        .where(Message.created_at >= start_date)
+        .group_by(Message.provider)
+    )
+    provider_rows = (await db.execute(provider_stmt)).all()
+    messages_by_provider = {provider: count for provider, count in provider_rows}
 
-    # Messages by provider
-    messages_by_provider = {}
-    for message in messages:
-        provider = message.provider
-        messages_by_provider[provider] = messages_by_provider.get(provider, 0) + 1
-
-    # Total AI cost
-    total_ai_cost = sum(m.ai_cost or 0 for m in messages)
+    total_messages = int(agg_row.total_messages or 0)
+    inbound_count = int(agg_row.inbound_count or 0)
+    outbound_count = int(agg_row.outbound_count or 0)
+    ai_generated_count = int(agg_row.ai_generated_count or 0)
+    unread_count = int(agg_row.unread_count or 0)
+    total_ai_cost = float(agg_row.total_ai_cost or 0.0)
 
     return {
         "period_days": days,
         "start_date": start_date.isoformat(),
-        "end_date": datetime.utcnow().isoformat(),
+        "end_date": now.isoformat(),
         "total_messages": total_messages,
         "inbound_messages": inbound_count,
         "outbound_messages": outbound_count,
         "ai_generated_messages": ai_generated_count,
         "unread_messages": unread_count,
         "messages_by_provider": messages_by_provider,
-        "total_ai_cost": float(total_ai_cost),
+        "total_ai_cost": total_ai_cost,
         "automation_rate": (ai_generated_count / outbound_count * 100) if outbound_count > 0 else 0.0
     }
 

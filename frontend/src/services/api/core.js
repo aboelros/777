@@ -3,13 +3,14 @@
  * Complete implementation with all endpoints
  */
 
-const RAW_API_URL = import.meta.env.VITE_API_URL;
+const RAW_API_URL = typeof import.meta !== 'undefined' && import.meta.env ? import.meta.env.VITE_API_URL : undefined;
 const API_BASE_URL = (RAW_API_URL && RAW_API_URL !== '[SENSITIVE]' && RAW_API_URL.startsWith('http'))
   ? RAW_API_URL
-  : (import.meta.env.PROD ? 'https://ai-sales-bot-api-vdr6.onrender.com' : 'http://localhost:8000');
+  : (typeof import.meta !== 'undefined' && import.meta.env?.PROD ? 'https://api.automio.online' : 'http://localhost:8000');
 
 /** Retrieves the stored JWT access token from localStorage. */
 const getAuthToken = () => {
+  if (typeof localStorage === 'undefined') return null;
   const token = localStorage.getItem('access_token');
   return token;
 };

@@ -7,6 +7,7 @@ from app.domains.integrations.repository import IntegrationRepository
 from app.domains.integrations.service import IntegrationService
 from app.core.database import AsyncSessionLocal
 from app.core.context import TenantContext
+from tests.db_test_config import set_tenant_seed_context
 from fastapi import HTTPException
 from app.core.uow import UnitOfWork
 
@@ -16,20 +17,28 @@ async def test_direct_service_and_repo_security():
     async with AsyncSessionLocal() as db:
         user_a = User(id=uuid.uuid4(), email=f"a_{uuid.uuid4()}@ex.com", is_active=True, password_hash="hash")
         project_a = Project(id=uuid.uuid4(), name="Project A", owner_id=user_a.id, project_code=str(uuid.uuid4())[:8])
-        
-        user_b = User(id=uuid.uuid4(), email=f"b_{uuid.uuid4()}@ex.com", is_active=True, password_hash="hash")
-        project_b = Project(id=uuid.uuid4(), name="Project B", owner_id=user_b.id, project_code=str(uuid.uuid4())[:8])
-        
-        db.add_all([user_a, project_a, user_b, project_b])
-        await db.commit()
-        
+        await set_tenant_seed_context(db, user_id=user_a.id, project_id=project_a.id)
+        db.add(user_a)
+        await db.flush()
+        db.add(project_a)
+        await db.flush()
+
         int_a = Integration(
+            id=uuid.uuid4(),
             project_id=project_a.id,
             provider="whatsapp",
             status=IntegrationStatus.CONNECTED,
             config={"api_key": "secret_key_a"}
         )
         db.add(int_a)
+        await db.flush()
+
+        user_b = User(id=uuid.uuid4(), email=f"b_{uuid.uuid4()}@ex.com", is_active=True, password_hash="hash")
+        project_b = Project(id=uuid.uuid4(), name="Project B", owner_id=user_b.id, project_code=str(uuid.uuid4())[:8])
+        await set_tenant_seed_context(db, user_id=user_b.id, project_id=project_b.id)
+        db.add(user_b)
+        await db.flush()
+        db.add(project_b)
         await db.commit()
         
         # User B context
@@ -56,6 +65,7 @@ async def test_direct_service_and_repo_security():
         assert exc.value.status_code == 404
         
         # Verify no mutation
+        await set_tenant_seed_context(db, project_id=project_a.id)
         await db.refresh(int_a)
         assert int_a.status == IntegrationStatus.CONNECTED
         
@@ -65,6 +75,7 @@ async def test_direct_service_and_repo_security():
         assert exc.value.status_code == 404
         
         # Verify no deletion
+        await set_tenant_seed_context(db, project_id=project_a.id)
         await db.refresh(int_a)
         assert int_a is not None
 

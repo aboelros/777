@@ -3,7 +3,8 @@ Helper functions for AI assistant endpoints, enforcing tenant context and tracki
 """
 
 from typing import Dict, Any, Optional, List
-from uuid import UUID
+from uuid import UUID, uuid4
+from contextlib import asynccontextmanager
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 import structlog
@@ -29,6 +30,33 @@ async def check_ai_limit(db: AsyncSession, user_id: UUID) -> None:
             status_code=status.HTTP_403_FORBIDDEN,
             detail=limit_check.get("reason", "Usage limit exceeded")
         )
+
+
+@asynccontextmanager
+async def assistant_turn(db, context):
+    """One HTTP operation owns both provider attempts, including sales and sentiment calls."""
+    from app.services.beta_quota import QuotaDenied, generation_outcome
+    service = ServiceFactory.get_subscription_service(db)
+    meter = service.meter(context.project_id, "ai_requests", f"assistant:{uuid4()}")
+    meter.actor = context.user_id
+    try:
+        await meter.reserve()
+    except QuotaDenied as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    if not meter.token:
+        await check_ai_limit(db, context.user_id)
+    outcome = {}
+    try:
+        yield outcome
+    except Exception:
+        await meter.settle("uncertain")
+        raise
+    # The displayed answer may omit a failed fallback. Account for both attempts.
+    states = {generation_outcome(outcome.get("result"))}
+    if "other_attempt" in outcome:
+        states.add(generation_outcome(outcome["other_attempt"]))
+    await meter.settle("confirmed" if "confirmed" in states else
+                       "uncertain" if "uncertain" in states else "released")
 
 
 async def build_assistant_context(
@@ -113,12 +141,14 @@ async def log_and_track_ai_usage(
         logger.error("Failed to track AI usage", error=str(e))
 
     try:
+        from app.domains.analytics.telemetry import redact_sensitive_payload
+        clean_request = redact_sensitive_payload(request_data) if request_data else None
         api_log = APILog(
             project_id=context.project_id,
             user_id=context.user_id,
             endpoint=endpoint,
             method=method,
-            request=request_data,
+            request=clean_request,
             response={"text_length": len(response_text)},
             status_code=200,
             ai_tokens_used=tokens_used,

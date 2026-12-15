@@ -10,6 +10,7 @@ from app.domains.auth.models import User
 from app.core.security import create_access_token
 
 from app.core.database import AsyncSessionLocal
+from tests.db_test_config import set_tenant_seed_context
 import pytest_asyncio
 
 @pytest_asyncio.fixture
@@ -20,20 +21,29 @@ async def db_session():
 
 @pytest_asyncio.fixture
 async def users(db_session: AsyncSession):
-    user_a = User(email=f"user_a_{uuid4()}@example.com", name="User A", password_hash="hash")
-    user_b = User(email=f"user_b_{uuid4()}@example.com", name="User B", password_hash="hash")
-    user_c = User(email=f"user_c_{uuid4()}@example.com", name="User C", password_hash="hash")
-    db_session.add_all([user_a, user_b, user_c])
+    user_a = User(id=uuid4(), email=f"user_a_{uuid4()}@example.com", name="User A", password_hash="hash")
+    user_b = User(id=uuid4(), email=f"user_b_{uuid4()}@example.com", name="User B", password_hash="hash")
+    user_c = User(id=uuid4(), email=f"user_c_{uuid4()}@example.com", name="User C", password_hash="hash")
+    for u in (user_a, user_b, user_c):
+        await set_tenant_seed_context(db_session, user_id=u.id)
+        db_session.add(u)
+        await db_session.flush()
     await db_session.commit()
     return {"A": user_a, "B": user_b, "C": user_c}
 
 @pytest_asyncio.fixture
 async def projects(db_session: AsyncSession, users):
-    project_a = Project(name="Project A", owner_id=users["A"].id, project_code=f"PRJ_{uuid4()}")
-    project_b = Project(name="Project B", owner_id=users["B"].id, project_code=f"PRJ_{uuid4()}")
-    db_session.add_all([project_a, project_b])
-    await db_session.commit()
-    
+    project_a = Project(id=uuid4(), name="Project A", owner_id=users["A"].id, project_code=f"PRJ_{uuid4()}")
+    project_b = Project(id=uuid4(), name="Project B", owner_id=users["B"].id, project_code=f"PRJ_{uuid4()}")
+    await set_tenant_seed_context(db_session, user_id=users["A"].id, project_id=project_a.id)
+    db_session.add(project_a)
+    await db_session.flush()
+
+    await set_tenant_seed_context(db_session, user_id=users["B"].id, project_id=project_b.id)
+    db_session.add(project_b)
+    await db_session.flush()
+
+    await set_tenant_seed_context(db_session, user_id=users["A"].id, project_id=project_a.id)
     member_c = ProjectMember(project_id=project_a.id, user_id=users["C"].id, role=ProjectRole.WORKER)
     db_session.add(member_c)
     await db_session.commit()

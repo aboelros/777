@@ -28,13 +28,13 @@ export const useProjectStore = create(
 
           const current = get().currentProject;
 
-          // If we have a current project, verify it still exists
+          // If we have a current project, verify it still exists and is a real UUID project
           if (current) {
             const exists = projectsList.find(p => p && p.id === current.id);
             if (!exists) {
               const nextProject = projectsList.length > 0 ? projectsList[0] : null;
               set({ currentProject: nextProject });
-              if (nextProject) {
+              if (nextProject && typeof current.id === 'string' && current.id.length > 8) {
                 toast.error('Previous project not found. Switched to ' + nextProject.name);
               }
             } else {
@@ -43,14 +43,13 @@ export const useProjectStore = create(
           } else if (projectsList.length > 0) {
             set({ currentProject: projectsList[0] });
           } else {
-            const demoProj = { id: 1, name: 'Automind Store', platform: 'instagram' };
-            set({ projects: [demoProj], currentProject: demoProj });
+            set({ projects: [], currentProject: null });
           }
         } catch (error) {
           console.error('Failed to load projects:', error);
-          if (!get().currentProject) {
-            const demoProj = { id: 1, name: 'Automind Store', platform: 'instagram' };
-            set({ projects: [demoProj], currentProject: demoProj });
+          const cur = get().currentProject;
+          if (cur && typeof cur.id === 'number') {
+            set({ projects: [], currentProject: null });
           }
         } finally {
           set({ isLoading: false });
@@ -123,6 +122,12 @@ export const useProjectStore = create(
     }),
     {
       name: 'project-storage',
+      onRehydrateStorage: () => (state) => {
+        if (state?.currentProject && typeof state.currentProject.id !== 'string') {
+          state.currentProject = null;
+          state.projects = [];
+        }
+      },
     }
   )
 );

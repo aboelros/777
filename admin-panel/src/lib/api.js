@@ -51,6 +51,12 @@ export const adminApi = {
   resetPassword: (userId, newPassword) => api.post(`/admin/users/${userId}/reset-password`, { new_password: newPassword }),
   deleteUser: (userId) => api.delete(`/admin/users/${userId}`),
 
+  // Invitations
+  getInvitations: (limit = 50) => api.get(`/admin/invitations?limit=${limit}`),
+  createInvitation: (data) => api.post('/admin/invitations', data),
+  resendInvitation: (id) => api.post(`/admin/invitations/${id}/resend`),
+  revokeInvitation: (id) => api.post(`/admin/invitations/${id}/revoke`),
+
   // Projects
   getProjects: (q = '', page = 1) => api.get(`/admin/projects?page=${page}${q ? `&q=${encodeURIComponent(q)}` : ''}`),
   updateProject: (projectId, data) => api.patch(`/admin/projects/${projectId}`, data),
@@ -58,6 +64,16 @@ export const adminApi = {
   // Subscriptions
   getSubscriptions: (page = 1) => api.get(`/admin/billing/subscriptions?page=${page}`),
   overrideSubscription: (userId, data) => api.patch(`/admin/billing/subscriptions/${userId}`, data),
+
+  // Integration Control Center
+  getIntegrationOverview: () => api.get('/admin/integrations/overview'),
+  setGlobalIntegration: (provider, data) => api.put(`/admin/integrations/global/${provider}`, data),
+  searchIntegrationAccounts: (q = '', page = 1) =>
+    api.get(`/admin/integrations/accounts?page=${page}${q ? `&q=${encodeURIComponent(q)}` : ''}`),
+  getAccountIntegrations: (projectId) => api.get(`/admin/integrations/accounts/${projectId}`),
+  setAccountIntegration: (projectId, provider, data) =>
+    api.put(`/admin/integrations/accounts/${projectId}/${provider}`, data),
+  bulkSetAccountIntegration: (data) => api.post('/admin/integrations/bulk', data),
 
   // AI Telemetry
   getAiTelemetry: () => api.get('/admin/ai/telemetry'),

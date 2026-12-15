@@ -1,6 +1,8 @@
 import { apiRequest, API_BASE_URL } from './core';
 
 export const integrations = {
+  capabilities: (projectId) => apiRequest(`/api/v1/integrations/${projectId}/capabilities`),
+
   list: async (projectId) => {
     return apiRequest(`/api/v1/integrations/${projectId}`);
   },
