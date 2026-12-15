@@ -5,10 +5,12 @@ on:
     branches: [ "main", "develop" ]
     paths:
       - 'backend/**'
+      - '.github/workflows/backend-ci.yml'
   pull_request:
     branches: [ "main", "develop" ]
     paths:
       - 'backend/**'
+      - '.github/workflows/backend-ci.yml'
 
 jobs:
   build-and-test:
@@ -27,7 +29,7 @@ jobs:
         ports:
           - 5432:5432
         options: >-
-          --health-cmd pg_isready
+          --health-cmd "pg_isready -U postgres -d automind_test"
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
@@ -60,6 +62,8 @@ jobs:
 
     - name: Apply database migrations
       env:
+        MIGRATION_DATABASE_URL: postgresql+asyncpg://postgres:testpassword@localhost:5432/automind_test
+        PGPASSWORD: testpassword
         TEST_DATABASE_URL: postgresql+asyncpg://postgres:testpassword@localhost:5432/automind_test
         APPROVED_TEST_DATABASE_URL: postgresql+asyncpg://postgres:testpassword@localhost:5432/automind_test
         TEST_IMAGE_STORAGE_DATABASE_URL: postgresql+asyncpg://postgres:testpassword@localhost:5432/automind_test
@@ -69,6 +73,14 @@ jobs:
         SECRET_KEY: "ci-test-secret-key-that-is-at-least-32-chars-long"
       run: |
         export ENCRYPTION_KEY=$(python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())")
+        psql -h localhost -U postgres -d automind_test -v ON_ERROR_STOP=1 <<'SQL'
+        CREATE ROLE service_role;
+        CREATE ROLE anon;
+        CREATE ROLE authenticated;
+        CREATE ROLE automio_app;
+        CREATE ROLE automio_scheduler;
+        CREATE TABLE public.alembic_version (version_num varchar(64) PRIMARY KEY);
+        SQL
         python -m alembic upgrade head
 
     - name: Run backend tests
@@ -78,6 +90,7 @@ jobs:
         TEST_IMAGE_STORAGE_DATABASE_URL: postgresql+asyncpg://postgres:testpassword@localhost:5432/automind_test
         APPROVED_TEST_IMAGE_STORAGE_DATABASE_URL: postgresql+asyncpg://postgres:testpassword@localhost:5432/automind_test
         REQUIRE_TEST_DB_EXPLICIT_AUTHORIZATION: "true"
+        ALLOWED_TEST_DATABASES: automind_test
         TESTING: "true"
         SECRET_KEY: "ci-test-secret-key-that-is-at-least-32-chars-long"
         PYTHONPATH: "."
