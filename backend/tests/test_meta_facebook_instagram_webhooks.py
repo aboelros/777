@@ -69,7 +69,7 @@ async def test_meta_signature_verification_facebook_and_instagram():
     secret = "meta_app_secret_9988"
     fb_payload = {
         "object": "page",
-        "entry": [{"id": "page_123", "messaging": [{"sender": {"id": "user_1"}, "message": {"mid": "m_1", "text": "Hello"}}]}]
+        "entry": [{"id": "page_123", "messaging": [{"timestamp": 1700000000000, "sender": {"id": "user_1"}, "message": {"mid": "m_1", "text": "Hello"}}]}]
     }
     body = json.dumps(fb_payload).encode("utf-8")
     valid_header = _sign(secret, body)
@@ -94,11 +94,11 @@ async def test_facebook_and_instagram_echo_rejection():
     """Verify echo messages (outbound from bot) are ignored to prevent loops."""
     fb_echo = {
         "object": "page",
-        "entry": [{"id": "page_echo", "messaging": [{"sender": {"id": "page_echo"}, "message": {"mid": "m_echo", "text": "Echo", "is_echo": True}}]}]
+        "entry": [{"id": "page_echo", "messaging": [{"timestamp": 1700000000000, "sender": {"id": "page_echo"}, "message": {"mid": "m_echo", "text": "Echo", "is_echo": True}}]}]
     }
     ig_echo = {
         "object": "instagram",
-        "entry": [{"id": "ig_echo", "messaging": [{"sender": {"id": "ig_echo"}, "message": {"mid": "m_ig_echo", "text": "Echo", "is_echo": True}}]}]
+        "entry": [{"id": "ig_echo", "messaging": [{"timestamp": 1700000000000, "sender": {"id": "ig_echo"}, "message": {"mid": "m_ig_echo", "text": "Echo", "is_echo": True}}]}]
     }
 
     with patch("app.services.webhook_adapters.MetaAdapter.verify_signature", return_value=True):
@@ -157,13 +157,13 @@ async def test_facebook_and_instagram_tenant_routing_and_isolation():
         # Send Facebook webhook -> maps to Tenant A
         fb_payload = {
             "object": "page",
-            "entry": [{"id": fb_page_id, "messaging": [{"sender": {"id": "c_1"}, "message": {"mid": "mid_fb_1", "text": "What is the price?"}}]}]
+            "entry": [{"id": fb_page_id, "messaging": [{"timestamp": 1700000000000, "sender": {"id": "c_1"}, "message": {"mid": "mid_fb_1", "text": "What is the price?"}}]}]
         }
 
         # Send Instagram webhook -> maps to Tenant B
         ig_payload = {
             "object": "instagram",
-            "entry": [{"id": ig_page_id, "messaging": [{"sender": {"id": "c_2"}, "message": {"mid": "mid_ig_1", "text": "Do you ship abroad?"}}]}]
+            "entry": [{"id": ig_page_id, "messaging": [{"timestamp": 1700000000000, "sender": {"id": "c_2"}, "message": {"mid": "mid_ig_1", "text": "Do you ship abroad?"}}]}]
         }
 
         with patch("app.services.webhook_adapters.MetaAdapter.verify_signature", return_value=True), \
@@ -183,7 +183,7 @@ async def test_facebook_and_instagram_tenant_routing_and_isolation():
                 # Unregistered page_id -> ignored with project_not_found (no leakage)
                 unmapped_payload = {
                     "object": "page",
-                    "entry": [{"id": "unknown_page_999", "messaging": [{"sender": {"id": "c_x"}, "message": {"mid": "mid_x", "text": "Spam"}}]}]
+                    "entry": [{"id": "unknown_page_999", "messaging": [{"timestamp": 1700000000000, "sender": {"id": "c_x"}, "message": {"mid": "mid_x", "text": "Spam"}}]}]
                 }
                 res_unmapped = await client.post("/api/v1/webhooks/inbound", json=unmapped_payload)
                 assert res_unmapped.status_code == 200

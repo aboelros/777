@@ -129,8 +129,9 @@ async def test_webhook_concurrency_idempotency():
     # Clean up with raw SQL to avoid cascade errors on missing tables
     from sqlalchemy import text
     await set_tenant_seed_context(db_session, user_id=user_id, project_id=project_id)
-    await db_session.execute(text("DELETE FROM customer_profiles WHERE project_id = :p"), {"p": project_id})
+    await db_session.execute(text("DELETE FROM ai_dispatch_intents WHERE project_id = :p"), {"p": project_id})
     await db_session.execute(text("DELETE FROM messages WHERE project_id = :p"), {"p": project_id})
+    await db_session.execute(text("DELETE FROM customer_profiles WHERE project_id = :p"), {"p": project_id})
     await db_session.execute(text("DELETE FROM projects WHERE id = :p"), {"p": project_id})
     await db_session.execute(text("DELETE FROM users WHERE id = :u"), {"u": user_id})
     await db_session.commit()

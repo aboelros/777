@@ -2,6 +2,7 @@ from typing import List, Optional
 from uuid import UUID
 from fastapi import HTTPException, status
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
 from app.core.uow import UnitOfWork
 from app.core.context import TenantContext
@@ -30,7 +31,13 @@ class ProjectService:
                 owner_id=user_uuid
             )
             project_repo.add(new_project)
-            await uow.commit()
+            try:
+                await uow.commit()
+            except IntegrityError as exc:
+                cause = exc.orig.__cause__
+                if getattr(cause, "constraint_name", None) == "uq_projects_project_code":
+                    raise HTTPException(status_code=409, detail="Project code unavailable") from exc
+                raise
             await set_user_session_context(uow.session, user_uuid)
             await uow.session.refresh(new_project)
             

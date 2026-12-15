@@ -20,6 +20,7 @@ async def test_reset_command_bypasses_takeover_token_validation():
     project_id = uuid.uuid4()
     customer_id = uuid.uuid4()
     db = AsyncMock()
+    db.project_id = project_id
     runtime = CanonicalAIRuntime(db=db)
 
     profile = SimpleNamespace(id=customer_id, project_id=project_id, ai_enabled=True)
@@ -60,7 +61,7 @@ def test_process_message_queue_uses_discovery_db_and_id_columns_only():
     async def fake_execute(stmt):
         executed_statements.append(stmt)
         res = MagicMock()
-        res.all.return_value = [(msg_id, proj_id)]
+        res.all.return_value = [(msg_id, proj_id)] if len(executed_statements) == 1 else []
         return res
 
     mock_sdb.execute = fake_execute
@@ -82,7 +83,8 @@ def test_process_message_queue_uses_discovery_db_and_id_columns_only():
 
     assert result == {"status": "completed", "processed": 1}
     mock_delay.assert_called_once_with(str(proj_id), str(msg_id))
-    assert len(executed_statements) == 1
+    assert len(executed_statements) == 2
+    assert "lease_expires_at" in str(executed_statements[1])
     col_names = [col.key for col in executed_statements[0].selected_columns]
     assert col_names == ["id", "project_id"]
 

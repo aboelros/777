@@ -5,7 +5,7 @@ from httpx import AsyncClient, ASGITransport
 from app.main import app
 from app.db.models import Project, CustomerProfile, Message, User
 from app.domains.integrations.models import Integration, IntegrationStatus, IntegrationProvider
-from sqlalchemy import select, delete
+from sqlalchemy import select, delete, text
 from app.core.database import AsyncSessionLocal
 from tests.db_test_config import set_tenant_seed_context
 
@@ -39,6 +39,9 @@ async def teardown_projects(db, email, project_ids=None):
     if project_ids:
         for pid in project_ids:
             await set_tenant_seed_context(db, user_id=user_id, project_id=pid)
+            await db.execute(text("DELETE FROM ai_dispatch_intents WHERE project_id = :p"), {"p": pid})
+            await db.execute(delete(Message).where(Message.project_id == pid))
+            await db.execute(delete(CustomerProfile).where(CustomerProfile.project_id == pid))
             await db.execute(delete(Integration).where(Integration.project_id == pid))
             await db.execute(delete(Project).where(Project.id == pid))
     await set_tenant_seed_context(db, user_id=user_id)
@@ -87,10 +90,10 @@ async def test_a_arbitrary_fallback_blocked():
                 headers={"X-Telegram-Bot-Api-Secret-Token": "test_token"}
             )
             
-            assert response.status_code == 200
+            assert response.status_code == 403
             data = response.json()
-            assert data.get("status") == "ignored"
-            assert data.get("reason") == "project_not_found"
+            assert data["detail"]["blocked_by"] == "release"
+            assert data["detail"]["provider"] == "telegram"
             assert "project_id" not in data
             
         # Prove no side effects for these projects
@@ -119,7 +122,7 @@ async def test_b_valid_deterministic_routing(mock_sig):
         payload = {
             "data": {
                 "session_id": "secure_session_123",
-                "id": "msg_123",
+                "message_id": "msg_123",
                 "from": "1234567890",
                 "pushName": "Valid User",
                 "messageType": "conversation",
@@ -167,7 +170,7 @@ async def test_c_ambiguous_routing_rejected(mock_sig):
         payload = {
             "data": {
                 "session_id": "ambiguous_session",
-                "id": "msg_456",
+                "message_id": "msg_456",
                 "from": "0987654321",
                 "pushName": "Ambiguous User",
                 "messageType": "conversation",

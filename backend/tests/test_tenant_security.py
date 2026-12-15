@@ -117,7 +117,7 @@ async def test_api_conversations_endpoint():
         db.add(msg_b)
         await db.commit()
 
-    from httpx import AsyncClient
+    from httpx import ASGITransport, AsyncClient
     from app.main import app
     from app.core.security import create_access_token
 
@@ -128,7 +128,7 @@ async def test_api_conversations_endpoint():
     async def make_request(token, target_project_id):
         headers = {"Authorization": f"Bearer {token}"}
         # Explicitly hitting the FastAPI app to traverse the full middleware & auth stack
-        async with AsyncClient(app=app, base_url="http://test") as client:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             response = await client.get(f"/api/v1/messages/{target_project_id}/conversations", headers=headers)
         return response
 
@@ -148,7 +148,7 @@ async def test_api_conversations_endpoint():
     # Target endpoint: /api/v1/messages/{project_id}/conversations/{conversation_id}/messages
     async def make_msg_request(token, target_project_id, conv_id):
         headers = {"Authorization": f"Bearer {token}"}
-        async with AsyncClient(app=app, base_url="http://test") as client:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             return await client.get(
                 f"/api/v1/messages/{target_project_id}/conversations/{conv_id}/messages",
                 headers=headers
@@ -171,7 +171,7 @@ async def test_api_conversations_endpoint():
 @pytest.mark.asyncio
 async def test_api_customer_profile_endpoint():
     """Test the migrated customer profile endpoint."""
-    from httpx import AsyncClient
+    from httpx import ASGITransport, AsyncClient
     from app.main import app
     from app.core.security import create_access_token
 
@@ -213,7 +213,7 @@ async def test_api_customer_profile_endpoint():
 
     async def make_profile_request(token, target_project_id, target_profile_id):
         headers = {"Authorization": f"Bearer {token}"}
-        async with AsyncClient(app=app, base_url="http://test") as client:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             return await client.get(f"/api/v1/messages/{target_project_id}/customers/{target_profile_id}", headers=headers)
 
     # Matrix:
@@ -289,7 +289,7 @@ async def test_tenant_a_project_to_tenant_b_resource_denied():
 @pytest.mark.asyncio
 async def test_api_inbox_endpoint():
     """Test the GET /inbox endpoint."""
-    from httpx import AsyncClient
+    from httpx import ASGITransport, AsyncClient
     from app.main import app
     from app.core.security import create_access_token
     from app.db.models import CustomerProfile
@@ -369,7 +369,7 @@ async def test_api_inbox_endpoint():
     token_a = create_access_token({"sub": str(user_a_id)})
     headers_a = {"Authorization": f"Bearer {token_a}"}
 
-    async with AsyncClient(app=app, base_url="http://testserver") as client:
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
         # Case A: Same tenant success
         res = await client.get(f"/api/v1/messages/{project_a_id}/inbox", headers=headers_a)
         assert res.status_code == 200
@@ -388,7 +388,7 @@ async def test_api_inbox_endpoint():
 
 from uuid import uuid4
 import pytest
-from httpx import AsyncClient
+from httpx import ASGITransport, AsyncClient
 from app.main import app
 from app.core.security import create_access_token
 from app.db.models import Project, User, Message, MessageDirection, CustomerProfile, Order, OrderStatus
@@ -585,7 +585,7 @@ async def test_api_orders_security():
     token_a = create_access_token({'sub': str(user_a_id)})
     headers = {'Authorization': f'Bearer {token_a}'}
 
-    async with AsyncClient(app=app, base_url='http://test') as client:
+    async with AsyncClient(transport=ASGITransport(app=app), base_url='http://test') as client:
         # READ
         r = await client.get(f'/api/v1/orders/{project_a_id}/{order_a_id}', headers=headers)
         assert r.status_code == 200

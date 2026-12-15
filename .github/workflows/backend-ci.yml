@@ -98,4 +98,9 @@ jobs:
         PYTHONPATH: "."
       run: |
         export ENCRYPTION_KEY=$(python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())")
+        # The full-schema fixture starts its own loopback-only cluster.
+        pg_bin=$(find /usr/lib/postgresql -name initdb -type f | sort -V | tail -1)
+        test -x "$pg_bin"
+        export PATH="$(dirname "$pg_bin"):$PATH"
+        initdb --version
         python -m pytest -q

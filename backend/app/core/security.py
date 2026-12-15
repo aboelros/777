@@ -4,7 +4,8 @@ Security utilities for authentication, password hashing, and JWT tokens.
 
 from datetime import datetime, timedelta
 from typing import Optional, Dict, Any
-from jose import JWTError, jwt
+import jwt
+from jwt import InvalidTokenError as JWTError
 from passlib.context import CryptContext
 from fastapi import HTTPException, Security, Depends, Request, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials

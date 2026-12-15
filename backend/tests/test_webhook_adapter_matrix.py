@@ -95,8 +95,8 @@ async def test_meta_signature_verification_valid_and_invalid():
             assert res_valid.json()["status"] == "ignored"
             assert res_valid.json()["reason"] == "project_not_found"
 
-async def test_discord_ping_pong_response():
-    """Verify Discord PING event (type: 1) immediately returns PONG without error."""
+async def test_discord_ping_denied_in_closed_beta():
+    """A signed ping must still respect the Closed Beta channel policy."""
     with patch("app.services.webhook_adapters.DiscordAdapter.verify_signature", return_value=True):
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             response = await client.post(
@@ -104,8 +104,9 @@ async def test_discord_ping_pong_response():
                 json={"type": 1},
                 headers={"X-Signature-Ed25519": "dummy_sig"}
             )
-            assert response.status_code == 200
-            assert response.json() == {"type": 1}
+            assert response.status_code == 403
+            assert response.json()["detail"]["blocked_by"] == "release"
+            assert response.json()["detail"]["provider"] == "discord"
 
 async def test_unknown_platform_gracefully_ignored():
     """Verify completely unidentifiable webhook payloads return 200 ignored to prevent retry storms."""

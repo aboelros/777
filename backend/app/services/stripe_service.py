@@ -102,7 +102,7 @@ class StripePaymentProvider:
         try:
             import stripe
             event = stripe.Webhook.construct_event(payload, sig_header, secret)
-            return dict(event)
+            return event.to_dict() if hasattr(event, "to_dict") else dict(event)
         except ImportError:
             # Fallback signature parser for testing environments without stripe SDK
             return StripePaymentProvider._verify_signature_fallback(payload, sig_header, secret)

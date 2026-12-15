@@ -17,7 +17,7 @@ def make_signature(secret: str, timestamp: str, body: bytes) -> str:
 @pytest.fixture
 def mock_gateway():
     with patch("app.services.webhook_gateway.WebhookGateway._dispatch") as mock_dispatch, \
-         patch("app.services.webhook_resolver.WebhookProjectResolver.resolve_project", return_value="test_project") as mock_resolve:
+         patch("app.services.webhook_resolver.WebhookProjectResolver.resolve_project", return_value="56336922-68be-479c-b127-9269da84dcda") as mock_resolve:
         yield mock_dispatch
 
 @pytest.fixture
@@ -28,7 +28,7 @@ def setup_secret():
     settings.WA_GATEWAY_API_KEY = old_secret
 
 def test_webhook_valid_payload(mock_gateway, setup_secret):
-    body = b'{"session_id": "test_session", "text": "hello", "from": "12345"}'
+    body = b'{"message_id": "test-inbound-1", "session_id": "test_session", "text": "hello", "from": "12345"}'
     timestamp = str(int(time.time()))
     sig = make_signature(setup_secret, timestamp, body)
     
@@ -42,7 +42,7 @@ def test_webhook_valid_payload(mock_gateway, setup_secret):
         }
     )
     assert response.status_code == 200
-    assert response.json() == {"status": "processed", "project_id": "test_project"}
+    assert response.json() == {"status": "processed", "project_id": "56336922-68be-479c-b127-9269da84dcda"}
     mock_gateway.assert_called_once()
 
 def test_webhook_invalid_signature(mock_gateway, setup_secret):

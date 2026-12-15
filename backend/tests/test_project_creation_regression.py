@@ -105,13 +105,19 @@ async def test_project_creation_duplicate_code_fails(auth_tokens):
         )
         assert resp1.status_code == status.HTTP_201_CREATED
 
-        # Second creation with identical project_code
+        # A second project by the same owner must still hit the free-tier cap.
+        limited = await client.post(
+            "/api/v1/projects", json=payload,
+            headers={"Authorization": f"Bearer {auth_tokens['owner']}"},
+        )
+        assert limited.status_code == 402
+        # A separate owner has capacity but cannot reuse the unique code.
         resp2 = await client.post(
             "/api/v1/projects",
             json=payload,
-            headers={"Authorization": f"Bearer {auth_tokens['owner']}"}
+            headers={"Authorization": f"Bearer {auth_tokens['intruder']}"}
         )
-        assert resp2.status_code in (status.HTTP_400_BAD_REQUEST, status.HTTP_409_CONFLICT, status.HTTP_500_INTERNAL_SERVER_ERROR)
+        assert resp2.status_code == status.HTTP_409_CONFLICT
 
 
 @pytest.mark.asyncio

@@ -169,6 +169,7 @@ async def test_stripe_webhook_checkout_completed_reconciliation():
         # Construct signed Stripe webhook payload
         payload_dict = {
             "id": f"evt_{uuid4().hex[:12]}",
+            "object": "event",
             "type": "checkout.session.completed",
             "data": {
                 "object": {

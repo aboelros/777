@@ -50,8 +50,8 @@ def test_telegram_direct_verify_signature_fail_closed(monkeypatch: pytest.Monkey
 
     adapter = TelegramAdapter()
     for secret in (None, "", "   ", "tg_secret_123"):
-        monkeypatch.setattr(settings, "TELEGRAM_WEBHOOK_SECRET", secret, raising=False)
-        monkeypatch.setattr(settings, "TELEGRAM_SECRET_TOKEN", secret, raising=False)
+        monkeypatch.setitem(vars(settings), "TELEGRAM_WEBHOOK_SECRET", secret)
+        monkeypatch.setitem(vars(settings), "TELEGRAM_SECRET_TOKEN", secret)
         assert adapter.verify_signature(_make_request({}, b"{}"), b"{}") is False
         assert adapter.verify_signature(
             _make_request({"X-Telegram-Bot-Api-Secret-Token": "tg_secret_123"}, b"{}"),

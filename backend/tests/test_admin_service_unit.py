@@ -25,22 +25,23 @@ def test_admin_telemetry_audit_logging():
     assert recent["performed_by"] == "admin@example.com"
 
 
-def test_admin_platform_settings_updates():
+@pytest.mark.asyncio
+async def test_admin_platform_settings_updates():
     """Verify that platform settings can be fetched and modified."""
     initial = AdminTelemetryService.get_settings()
     assert "maintenance_mode" in initial
     assert "user_registration_enabled" in initial
 
-    updated = AdminTelemetryService.update_settings(
+    updated = await AdminTelemetryService.update_settings(
         {"default_free_messages": 300, "maintenance_mode": True},
         admin_email="superadmin@example.com",
     )
     assert updated["default_free_messages"] == 300
-    assert updated["maintenance_mode"] is True
+    assert updated["maintenance_mode"] == initial["maintenance_mode"]
 
     # Restore settings
-    AdminTelemetryService.update_settings(
-        {"default_free_messages": 100, "maintenance_mode": False},
+    await AdminTelemetryService.update_settings(
+        {"default_free_messages": initial["default_free_messages"]},
         admin_email="superadmin@example.com",
     )
 

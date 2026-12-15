@@ -76,6 +76,7 @@ async def test_admin_endpoints_authorized():
             assert "items" in proj_data
 
             # AI Telemetry
+            mock_result.one.return_value = (0, None, 0, 0)
             ai_res = await client.get("/api/v1/admin/ai/telemetry", headers=headers)
             assert ai_res.status_code == 200
             ai_data = ai_res.json()

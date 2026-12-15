@@ -23,6 +23,11 @@ async def test_concurrency_100_parallel_turns():
     """Verify runtime handles 100 parallel turns without race conditions or memory leaks."""
     mock_provider = AsyncMock(return_value=("Yes, our shoes are available in all sizes.", []))
     agent = ProductionSalesAgent()
+    from types import SimpleNamespace
+    async def evidence(project_id, query):
+        return SimpleNamespace(project_id=project_id, has_sufficient_evidence=True,
+                               formatted_context=f"{project_id}: Shoes available in all sizes.", chunks=[])
+    agent._retrieve_evidence = evidence
     agent._call_provider = mock_provider
 
     pid = uuid4()
@@ -71,6 +76,11 @@ async def test_concurrency_tenant_isolation_under_load():
 
     tracer = AgentTracer()
     agent = ProductionSalesAgent()
+    from types import SimpleNamespace
+    async def evidence(project_id, query):
+        return SimpleNamespace(project_id=project_id, has_sufficient_evidence=True,
+                               formatted_context=f"{project_id}: Shoes available in all sizes.", chunks=[])
+    agent._retrieve_evidence = evidence
     agent.tracer = tracer
     agent._call_provider = AsyncMock(return_value=("Verified customer reply", []))
 
@@ -86,6 +96,15 @@ async def test_concurrency_tenant_isolation_under_load():
     results = await asyncio.gather(*tasks)
     assert len(results) == 100
     assert all(r.status == "success" for r in results)
+
+    prompts = [call.args[:2] for call in agent._call_provider.await_args_list]
+    assert prompts
+    for own, other, label in [(proj_a, proj_b, "Alpha"), (proj_b, proj_a, "Beta")]:
+        turns = [(system, turn) for system, turn in prompts if f"Question for {label}" in turn]
+        assert turns
+        for system, turn in turns:
+            assert str(own) in turn and str(other) not in turn
+            assert f"Brand {label}" in system
 
     # Verify active config separation
     assert prompt_registry.get_active_config(proj_a).brand.store_name == "Brand Alpha"

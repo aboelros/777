@@ -133,7 +133,8 @@ def test_destructive_teardown_is_tenant_scoped_in_webhook_security():
         teardown_src = f.read()
 
     # Must contain where filter on project_id and not delete the entire table
-    assert ".where(Integration.project_id.in_(project_ids))" in teardown_src
-    assert ".where(Project.id.in_(project_ids))" in teardown_src
+    assert "for pid in project_ids:" in teardown_src
+    assert ".where(Integration.project_id == pid)" in teardown_src
+    assert ".where(Project.id == pid)" in teardown_src
     assert "await db.execute(delete(Project))\n" not in teardown_src
     assert "await db.execute(delete(Integration))\n" not in teardown_src

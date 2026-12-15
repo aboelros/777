@@ -1,6 +1,6 @@
 ﻿import pytest
 import uuid
-from httpx import AsyncClient
+from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select, delete
 from app.main import app
 from app.db.models import Project, User, ProjectMember, ProjectRole
@@ -77,7 +77,7 @@ async def setup_test_data():
 
 async def _make_request(method, path, token, json_data=None):
     headers = {"Authorization": f"Bearer {token}"}
-    async with AsyncClient(app=app, base_url="http://test") as client:
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         if method == "GET":
             return await client.get(path, headers=headers)
         elif method == "POST":

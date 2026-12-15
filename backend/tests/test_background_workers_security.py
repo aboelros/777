@@ -92,6 +92,7 @@ async def test_worker_direct_invocation_cross_tenant_rejected():
 
 async def test_worker_sync_shopify_orders_scoped(mocker):
     proj_a_id, proj_b_id, int_a_id, int_b_id, msg_b_id = await setup_data()
+    mocker.patch.object(sync_shopify_orders, "discovery_db", side_effect=AsyncSessionLocal)
     mock_service = mocker.patch("app.workers.tasks.core.ShopifyService")
     
     # fetch_orders must be awaitable
@@ -110,8 +111,17 @@ async def test_worker_sync_shopify_orders_scoped(mocker):
     # Trigger sync manually for Project A
     synced_count = run_celery_task_sync(sync_shopify_orders, project_id=str(proj_a_id), integration_id=str(int_a_id))
     
-    # Assert only 1 integration was synced (Project A's)
-    assert synced_count == 1
+    # Closed Beta denies even an otherwise valid scoped Shopify sync.
+    assert synced_count == {"status": "halted", "reason": "integration_disabled", "provider": "shopify"}
+    mock_instance.fetch_orders.assert_not_awaited()
+
+    # Exercise discovery scoping separately with a synthetic enabled policy.
+    mocker.patch("app.services.integration_policy_service.is_provider_globally_enabled", return_value=True)
+    mocker.patch("app.services.integration_policy_service.is_integration_enabled", return_value=True)
+    assert run_celery_task_sync(sync_shopify_orders, project_id=str(proj_a_id), integration_id=str(int_b_id)) == 0
+    mock_instance.fetch_orders.assert_not_awaited()
+    assert run_celery_task_sync(sync_shopify_orders, project_id=str(proj_a_id), integration_id=str(int_a_id)) == 1
+    mock_instance.fetch_orders.assert_awaited_once()
 
 async def test_worker_send_message_task_tenant_isolated():
     proj_a_id, proj_b_id, int_a_id, int_b_id, msg_b_id = await setup_data()
