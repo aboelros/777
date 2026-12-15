@@ -105,7 +105,8 @@ async def test_a_arbitrary_fallback_blocked():
         await teardown_projects(db, email, [project_a.id, project_b.id])
 
 @patch("app.services.webhook_adapters.WAGatewayAdapter.verify_signature", return_value=True)
-async def test_b_valid_deterministic_routing(mock_sig):
+@patch("app.services.webhook_processor.WebhookProcessor._trigger_ai_processing")
+async def test_b_valid_deterministic_routing(schedule, mock_sig):
     async with AsyncSessionLocal() as db:
         project_a, project_b, email = await setup_projects(db)
         
@@ -140,6 +141,8 @@ async def test_b_valid_deterministic_routing(mock_sig):
             data = response.json()
             assert data.get("status") == "processed"
             assert data.get("project_id") == str(project_b.id)
+            schedule.assert_called_once()
+            assert str(schedule.call_args.args[1]) == str(project_b.id)
             
         await teardown_projects(db, email, [project_a.id, project_b.id])
 
