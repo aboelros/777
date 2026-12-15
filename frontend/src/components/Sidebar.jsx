@@ -104,7 +104,7 @@ export default function Sidebar() {
       <nav className="flex-1 overflow-y-auto px-3 space-y-1 custom-scrollbar py-3" aria-label="Main navigation">
         {isAdmin && (
           <a
-            href={import.meta.env.VITE_ADMIN_PANEL_URL || 'http://localhost:5174'}
+            href={import.meta.env.VITE_ADMIN_PANEL_URL || 'http://127.0.0.1:8443'}
             target="_blank"
             rel="noopener noreferrer"
             className="flex items-center justify-between px-3.5 py-2.5 rounded-xl transition-all duration-200 group text-sm font-semibold text-indigo-300 bg-gradient-to-r from-indigo-500/20 via-purple-500/10 to-transparent border border-indigo-400/40 shadow-[0_0_16px_rgba(99,102,241,0.25)] mb-2.5"

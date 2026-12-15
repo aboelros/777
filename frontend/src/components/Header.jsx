@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import { Search, LogOut } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
+import { LogOut } from 'lucide-react';
 import { motion } from 'framer-motion';
 import { useAuthStore } from '@/store/authStore';
 import { useTranslation } from '@/lib/translations';
@@ -12,31 +13,26 @@ import CreateProjectModal from '@/components/CreateProjectModal';
  * Standardized Automio Application Shell Header
  */
 export default function Header() {
+  const navigate = useNavigate();
   const { user, logout } = useAuthStore();
   const [showCreateModal, setShowCreateModal] = useState(false);
   const { t } = useTranslation();
 
   return (
-    <header className="px-6 py-3 relative z-30 bg-[#060a16]/75 backdrop-blur-2xl border-b border-white/10 select-none shadow-[0_4px_30px_rgba(0,0,0,0.35)]">
+    <header className="px-3 sm:px-6 py-3 relative z-30 bg-[#060a16]/75 backdrop-blur-2xl border-b border-white/10 select-none shadow-[0_4px_30px_rgba(0,0,0,0.35)]">
       {/* Specular Rim Light */}
       <div className="absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-white/20 to-transparent pointer-events-none" />
 
       <div className="flex items-center justify-between gap-4">
-        {/* Global Search Input */}
-        <div className="flex-1 max-w-md">
-          <div className="relative group">
-            <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-500 group-focus-within:text-sky-400 transition-colors pointer-events-none" aria-hidden="true" />
-            <input
-              type="search"
-              aria-label="Search Automio"
-              placeholder={t('inbox.search_placeholder') || "Search across conversations, orders, customers..."}
-              className="w-full bg-[#0c1326]/70 border border-white/10 rounded-xl pl-10 pr-4 py-2 text-xs text-white placeholder:text-slate-500 focus:bg-[#0f1733]/90 focus:border-sky-400/60 focus:ring-2 focus:ring-sky-500/25 transition-all duration-200 outline-none backdrop-blur-md shadow-[inset_0_1px_2px_rgba(0,0,0,0.4)]"
-            />
-          </div>
-        </div>
-
-        {/* Right Action Cluster */}
-        <div className="flex items-center gap-3">
+        <select aria-label="Go to workspace page" value=""
+          className="hidden xl:block rounded-xl border border-white/20 bg-slate-950 px-4 py-2 text-sm text-white focus-visible:ring-2 focus-visible:ring-sky-400"
+          onChange={event => navigate(event.target.value)}>
+          <option value="" disabled>Go to…</option>
+          {['inbox', 'orders', 'products', 'integrations', 'settings'].map(page => (
+            <option key={page} value={`/${page}`}>{t(`sidebar.${page}`)}</option>
+          ))}
+        </select>
+        <div className="flex min-w-0 flex-wrap items-center gap-2 sm:gap-3">
           {/* Project Workspace Selector */}
           <ProjectSelector onCreateClick={() => setShowCreateModal(true)} />
 
