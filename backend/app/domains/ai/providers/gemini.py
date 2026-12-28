@@ -466,11 +466,10 @@ class GeminiClient:
                                 "type": "object",
                                 "properties": {
                                     "product_id": {"type": "string"},
-                                    "product_name": {"type": "string"},
-                                    "quantity": {"type": "integer"},
-                                    "price": {"type": "number"}
+                                    "variant_id": {"type": "string", "description": "Required for a product with variants"},
+                                    "quantity": {"type": "integer"}
                                 },
-                                "required": ["product_name", "quantity", "price"]
+                                "required": ["product_id", "quantity"]
                             },
                             "description": "List of items to order"
                         },
@@ -495,7 +494,7 @@ class GeminiClient:
                             "description": "Order notes or special instructions"
                         }
                     },
-                    "required": ["customer_id", "items", "shipping_address", "customer_name", "customer_phone"]
+                    "required": ["items", "shipping_address", "customer_name", "customer_phone"]
                 }
             },
             {
@@ -712,7 +711,7 @@ class GeminiClient:
                     "properties": {
                         "query": {
                             "type": "string",
-                            "description": "Product name or search term"
+                            "description": "Specific name, SKU or item with size and color. Use all only to browse."
                         },
                         "product_id": {
                             "type": "string",
@@ -874,9 +873,10 @@ class GeminiClient:
                         "calculate_shipping_and_tax"
                     ]
                     
+                    allowed = (context or {}).get("allowed_tools", essential_tools)
                     filtered_functions = [
-                        f for f in self.available_functions 
-                        if f["name"] in essential_tools
+                        f for f in self.available_functions
+                        if f["name"] in essential_tools and f["name"] in allowed
                     ]
                     
                     logger.info("Initializing model with essential tools", 
