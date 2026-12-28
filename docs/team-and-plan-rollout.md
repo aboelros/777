@@ -2,7 +2,7 @@
 
 ## Release sequence
 
-1. Back up PostgreSQL and verify recovery on a separate instance. Use PostgreSQL 17 and the existing migration principal with permission to create and transfer the restricted reader role. Preflight any existing `automio_team_reader` role. It must have no login, inherited memberships, or privileged attributes.
+1. Back up PostgreSQL and verify recovery on a separate instance. Use PostgreSQL 17 and the existing migration principal with permission to create and transfer the restricted reader role. Preflight any existing `automio_workspace_reader` role. It must have no login, inherited memberships, or privileged attributes.
 2. Check for legacy subscriptions before enabling billing. The migration adds missing catalog values without converting old contracts. If the query returns rows, reconcile their terms with the account owner before rollout. Never infer a replacement entitlement from the legacy name.
 
    ```sql
@@ -12,7 +12,7 @@
     GROUP BY 1,2;
    ```
 
-3. From the backend, apply `python -m alembic upgrade head` through the migration connection. Verify revision `2026_12_28_team_plans` and the two team views. Use the ordinary `automio_app` role for API traffic. Keep testing flags off.
+3. From the backend, apply `python -m alembic upgrade head` through the migration connection. Verify revision `2026_12_28_team_plans` and the team and administrator views. Use the ordinary `automio_app` role for API traffic. Keep testing flags off.
 4. Release the API before either UI. Run `npm ci` and `npm run build` separately in `frontend` and `admin-panel`. The customer API base is the API origin. The admin base includes `/api/v1`. Configure SPA routes for `/team`, `/subscription`, and the admin `/billing`.
 5. Smoke-test with an owner, member, unrelated user, and a separate platform administrator. Verify that access is absent before acceptance and after removal, that a pending request survives refresh, and that no entitlement changes before approval. Review the audit log after a test approval. Use isolated test accounts for this check.
 

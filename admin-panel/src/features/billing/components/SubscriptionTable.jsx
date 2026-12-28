@@ -3,7 +3,6 @@
  * Fully responsive with mobile horizontal touch scrolling.
  */
 
-import React from 'react';
 import Badge from '@/components/ui/Badge';
 import Button from '@/components/ui/Button';
 import { Sliders } from 'lucide-react';
@@ -62,7 +61,7 @@ export default function SubscriptionTable({ subscriptions = [], loading = false,
             const orderLimit = s.limit_orders ?? s.order_limit;
             const msgLimit = s.limit_messages ?? s.message_limit;
             const storageLimit = s.limit_storage_gb ?? s.storage_limit_gb;
-            const revenue = s.total_paid ?? s.price_monthly ?? 0;
+            const revenue = s.total_paid ?? 0;
             return (
             <tr key={s.id} style={{ borderBottom: '1px solid var(--border)' }}>
               <td style={{ padding: '0.9rem 1.25rem' }}>
@@ -91,10 +90,11 @@ export default function SubscriptionTable({ subscriptions = [], loading = false,
               <td style={{ padding: '0.9rem 1.25rem', fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
                 {orderLimit ? `${Number(orderLimit).toLocaleString()} orders` : 'Orders: n/a'}
                 {msgLimit ? ` · ${Number(msgLimit).toLocaleString()} msgs` : ''}
+                {s.limit_team_members != null && ` · ${s.limit_team_members >= 999999 ? 'Unlimited' : s.limit_team_members} team seats`}
                 {storageLimit ? ` · ${Number(storageLimit)} GB` : ''}
               </td>
               <td style={{ padding: '0.9rem 1.25rem', fontSize: '0.85rem', fontWeight: 600, color: 'var(--text-primary)' }}>
-                ${Number(revenue).toFixed(2)}
+                {s.currency || 'USD'} {Number(revenue).toFixed(2)}
               </td>
               <td style={{ padding: '0.9rem 1.25rem', textAlign: 'right' }}>
                 <Button variant="secondary" size="sm" onClick={() => onOverride?.(s)}>

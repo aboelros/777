@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { adminApi } from '@/lib/api';
 import Card from '@/components/ui/Card';
 import Button from '@/components/ui/Button';
@@ -9,16 +9,20 @@ export default function PlanRequests({ onReviewed }) {
   const [busy, setBusy] = useState(false);
   const [selected, setSelected] = useState(null);
   const [reference, setReference] = useState('');
-  const load = useCallback(async () => {
-    try {
-      const { data } = await adminApi.getPlanRequests();
-      setItems(data.items);
-    } catch {
-      setItems(null);
-      setError('Unable to load plan requests.');
-    }
-  }, []);
-  useEffect(() => { void load(); }, [load]);
+  const [revision, refresh] = useState(0);
+  const reload = () => refresh(n => n + 1);
+  useEffect(() => {
+    let live = true;
+    adminApi.getPlanRequests().then(({ data }) => {
+      if (live) setItems(data.items);
+    }).catch(() => {
+      if (live) {
+        setItems(null);
+        setError('Unable to load plan requests.');
+      }
+    });
+    return () => { live = false; };
+  }, [revision]);
 
   async function review(item, decision) {
     const approval = decision === 'approve';
@@ -30,12 +34,12 @@ export default function PlanRequests({ onReviewed }) {
       await adminApi.reviewPlanRequest(item.id, { decision, reference: approval ? reference.trim() : null });
       setSelected(null);
       setReference('');
-      await onReviewed();
+      onReviewed();
     } catch (err) {
       const detail = err.response?.data?.detail;
       setError(typeof detail === 'string' ? detail : 'Review failed. Verify the reference and request status.');
     } finally {
-      await load();
+      reload();
       setBusy(false);
     }
   }
@@ -48,7 +52,7 @@ export default function PlanRequests({ onReviewed }) {
           Approval starts a manual term immediately. It does not charge a card or record revenue.
         </p>
         <div>
-          <Button variant="secondary" size="sm" disabled={busy} onClick={() => { setError(''); void load(); }}>Refresh</Button>
+          <Button variant="secondary" size="sm" disabled={busy} onClick={() => { setError(''); reload(); }}>Refresh</Button>
         </div>
         {error && <p role="alert" style={{ color: 'var(--danger)' }}>{error}</p>}
         {!items && !error && <p>Loading requests…</p>}

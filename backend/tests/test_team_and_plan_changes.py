@@ -153,6 +153,17 @@ async def test_billing_request_and_manual_review(workspace):
     assert result["subscription"]["expires_at"] and result["subscription"]["total_paid"] == 0
     assert (await call("owner", "GET", url + "/latest")).json()["request"]["status"] == "completed"
     assert (await call("owner", "POST", url, json=plan)).status_code == 409
+    listing = "/admin/billing/subscriptions"
+    assert (await call("owner", "GET", listing)).status_code == 403
+    summary = (await call("staff", "GET", listing)).json()
+    approved = next(item for item in summary["items"] if item["user_id"] == str(users["owner"].id))
+    assert approved["tier"] == "growth" and approved["limit_team_members"] == 2
+    assert summary["active_paid_tiers"] >= 1
+    assert not {"stripe_customer_id", "extra_data", "password_hash"} & set(approved)
+    async with AsyncSessionLocal() as restricted:
+        await restricted.execute(text("SET LOCAL ROLE automio_app"))
+        await set_tenant_seed_context(restricted, user_id=users["owner"].id)
+        assert await restricted.scalar(text("SELECT count(*) FROM public.admin_subscription_directory")) == 0
     async with AsyncSessionLocal() as db:
         assert await db.scalar(text("""
             SELECT count(*) FROM admin_audit_logs WHERE safe_metadata->>'request'=:id

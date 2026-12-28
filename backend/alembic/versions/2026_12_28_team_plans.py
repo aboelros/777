@@ -27,15 +27,15 @@ def upgrade():
     op.execute("""
         DO $role$
         BEGIN
-            IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='automio_team_reader') THEN
+            IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='automio_workspace_reader') THEN
                 BEGIN
-                    CREATE ROLE automio_team_reader NOLOGIN NOSUPERUSER NOINHERIT
+                    CREATE ROLE automio_workspace_reader NOLOGIN NOSUPERUSER NOINHERIT
                         NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION;
                 EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL;
                 END;
             END IF;
             IF NOT EXISTS (
-                SELECT FROM pg_roles r WHERE r.rolname='automio_team_reader'
+                SELECT FROM pg_roles r WHERE r.rolname='automio_workspace_reader'
                   AND NOT (r.rolcanlogin OR r.rolsuper OR r.rolinherit OR r.rolbypassrls
                            OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication)
                   AND NOT EXISTS (
@@ -46,14 +46,16 @@ def upgrade():
             ) THEN RAISE EXCEPTION 'Incompatible team reader role'; END IF;
         END $role$
     """)
-    op.execute("GRANT USAGE, CREATE ON SCHEMA public TO automio_team_reader")
+    op.execute("GRANT USAGE, CREATE ON SCHEMA public TO automio_workspace_reader")
     for table, columns in (
-        ("users", "id,name,email"),
+        ("users", "id,name,email,role,is_active"),
+        ("subscriptions", "id,user_id,tier,status,created_at,expires_at,billing_cycle,limit_messages,"
+                          "limit_orders,limit_ai_requests,limit_storage_gb,limit_team_members,total_paid,currency"),
         ("projects", "id,owner_id"),
         ("project_members", "project_id,user_id,role"),
     ):
-        op.execute(f"GRANT SELECT ({columns}) ON public.{table} TO automio_team_reader")
-        op.execute(f"CREATE POLICY team_read ON public.{table} FOR SELECT TO automio_team_reader USING (true)")
+        op.execute(f"GRANT SELECT ({columns}) ON public.{table} TO automio_workspace_reader")
+        op.execute(f"CREATE POLICY team_read ON public.{table} FOR SELECT TO automio_workspace_reader USING (true)")
 
     op.execute(f"""
         CREATE VIEW public.project_team_directory WITH (security_barrier=true) AS
@@ -79,8 +81,21 @@ def upgrade():
         JOIN public.project_members m ON m.project_id=p.id
         WHERE p.owner_id={ACTOR} AND m.user_id<>p.owner_id
     """)
+    # Keep provider identifiers, billing metadata and credentials out of this view.
+    # Both the route and the view require an active platform administrator.
+    op.execute(f"""
+        CREATE VIEW public.admin_subscription_directory WITH (security_barrier=true) AS
+        SELECT s.id, s.user_id, u.email AS user_email, u.name AS user_name,
+               lower(s.tier::text) AS tier, s.billing_cycle, s.limit_messages,
+               s.limit_orders, s.limit_ai_requests, s.limit_storage_gb, s.limit_team_members,
+               s.total_paid, s.created_at, s.expires_at, s.currency,
+               CASE WHEN s.expires_at<=now() AND s.status::text IN ('ACTIVE','TRIAL')
+                    THEN 'expired' ELSE lower(s.status::text) END AS status
+        FROM public.subscriptions s JOIN public.users u ON s.user_id=u.id
+        WHERE {ADMIN}
+    """)
     op.execute("""DO $$ BEGIN
-        EXECUTE format('GRANT automio_team_reader TO %I WITH INHERIT FALSE, SET TRUE',current_user);
+        EXECUTE format('GRANT automio_workspace_reader TO %I WITH INHERIT FALSE, SET TRUE',current_user);
     END $$""")
     op.execute("""
         DO $$ DECLARE r text;
@@ -88,17 +103,17 @@ def upgrade():
             FOREACH r IN ARRAY ARRAY['anon','authenticated','service_role','automio_scheduler']
             LOOP
                 IF EXISTS (SELECT FROM pg_roles WHERE rolname=r) THEN
-                    EXECUTE format('REVOKE ALL ON public.project_team_directory, public.owner_team_seats FROM %I', r);
+                    EXECUTE format('REVOKE ALL ON public.project_team_directory, public.owner_team_seats, public.admin_subscription_directory FROM %I', r);
                 END IF;
             END LOOP;
         END $$""")
-    for view in ("project_team_directory", "owner_team_seats"):
+    for view in ("project_team_directory", "owner_team_seats", "admin_subscription_directory"):
         op.execute(f"REVOKE ALL ON public.{view} FROM PUBLIC, automio_app")
         op.execute(f"GRANT SELECT ON public.{view} TO automio_app")
-        op.execute(f"ALTER VIEW public.{view} OWNER TO automio_team_reader")
-    op.execute("REVOKE CREATE ON SCHEMA public FROM automio_team_reader")
+        op.execute(f"ALTER VIEW public.{view} OWNER TO automio_workspace_reader")
+    op.execute("REVOKE CREATE ON SCHEMA public FROM automio_workspace_reader")
     op.execute("""DO $$ BEGIN
-        EXECUTE format('REVOKE SET OPTION FOR automio_team_reader FROM %I',current_user);
+        EXECUTE format('REVOKE SET OPTION FOR automio_workspace_reader FROM %I',current_user);
     END $$""")
 
     op.execute("""

@@ -2,45 +2,32 @@
  * Modal dialog for manually overriding merchant tiers and operational usage limits.
  */
 
-import React, { useState, useEffect } from 'react';
+import { useState } from 'react';
 import Modal from '@/components/ui/Modal';
 import Input from '@/components/ui/Input';
 import Button from '@/components/ui/Button';
 
 export default function TierModal({ isOpen, onClose, subscription, onSave }) {
-  const [tier, setTier] = useState('free');
+  const [tier, setTier] = useState(subscription.tier || 'free');
   const [limits, setLimits] = useState({
-    limit_messages: 100,
-    limit_orders: 10,
-    limit_ai_requests: 1000,
+    limit_messages: subscription.limit_messages ?? 100,
+    limit_orders: subscription.limit_orders ?? 10,
+    limit_ai_requests: subscription.limit_ai_requests ?? 1000,
   });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-
-  useEffect(() => {
-    if (subscription) {
-      setTier(subscription.tier || 'free');
-      setLimits({
-        limit_messages: subscription.limit_messages || 100,
-        limit_orders: subscription.limit_orders || 10,
-        limit_ai_requests: subscription.limit_ai_requests || 1000,
-      });
-    }
-    setError('');
-  }, [subscription, isOpen]);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
     try {
       setLoading(true);
       setError('');
+      const changed = Object.fromEntries(Object.entries(limits)
+        .filter(([key, value]) => Number(value) !== Number(subscription[key]))
+        .map(([key, value]) => [key, Number(value)]));
       await onSave(subscription.user_id, {
-        tier,
-        limits: {
-          limit_messages: Number(limits.limit_messages),
-          limit_orders: Number(limits.limit_orders),
-          limit_ai_requests: Number(limits.limit_ai_requests),
-        },
+        ...(tier !== subscription.tier ? { tier } : {}),
+        limits: changed,
       });
       onClose();
     } catch (err) {
@@ -80,15 +67,18 @@ export default function TierModal({ isOpen, onClose, subscription, onSave }) {
             }}
           >
             <option value="free">Free Tier</option>
-            <option value="starter">Starter Plan ($29/mo)</option>
-            <option value="growth">Growth Plan ($79/mo)</option>
-            <option value="professional">Professional Plan ($199/mo)</option>
-            <option value="scale">Scale Plan ($499/mo)</option>
-            <option value="business">Business Plan ($999/mo)</option>
+            <option value="starter">Starter Plan</option>
+            <option value="growth">Growth Plan</option>
+            <option value="professional">Professional Plan</option>
+            <option value="scale">Scale Plan</option>
+            <option value="business">Business Plan</option>
             <option value="enterprise">Enterprise Custom Plan</option>
           </select>
         </div>
 
+        {tier !== subscription?.tier && <small>
+          Changing tier applies catalog limits. Only edited quota fields override the new defaults.
+        </small>}
         <Input
           label="Monthly Messages Quota"
           type="number"

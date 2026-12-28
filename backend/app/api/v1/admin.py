@@ -253,10 +253,11 @@ async def review_plan_request(
 async def list_subscriptions(
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
+    actor_id: str = Depends(get_current_user_id),
     db: AsyncSession = Depends(get_db),
 ) -> Dict[str, Any]:
-    """List all user subscriptions and quotas."""
-    return await AdminService.list_subscriptions(db, page=page, page_size=page_size)
+    """List subscriptions visible to the active platform administrator."""
+    return await AdminService.list_subscriptions(db, actor_id=UUID(actor_id), page=page, page_size=page_size)
 
 
 @router.patch("/billing/subscriptions/{user_id}")

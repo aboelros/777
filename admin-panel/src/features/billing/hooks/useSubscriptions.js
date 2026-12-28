@@ -7,44 +7,41 @@ import { useState, useEffect } from 'react';
 import { adminApi } from '@/lib/api';
 
 export function useSubscriptions(page = 1) {
-  const [data, setData] = useState({ total: 0, items: [] });
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(null);
-
-  const fetchSubscriptions = async () => {
-    try {
-      setLoading(true);
-      setError(null);
-      const res = await adminApi.getSubscriptions(page);
-      setData(res.data);
-    } catch (err) {
-      setData({ total: 0, items: [] });
-      setError(err?.response?.data?.detail || err?.message || 'Failed to fetch subscription records');
-    } finally {
-      setLoading(false);
-    }
-  };
+  const [result, setResult] = useState(null);
+  const [revision, refresh] = useState(0);
+  const loading = result?.page !== page || result?.revision !== revision;
+  const data = loading ? { items: [], total: 0 } : result.data;
+  const error = loading ? null : result.error;
+  const refetch = () => refresh(n => n + 1);
 
   useEffect(() => {
-    fetchSubscriptions();
-  }, [page]);
+    let live = true;
+    adminApi.getSubscriptions(page).then(({ data }) => {
+      if (live) setResult({ page, revision, data, error: null });
+    }).catch(err => {
+      if (live) setResult({
+        page, revision, data: { items: [], total: 0 },
+        error: err?.response?.data?.detail || err.message || 'Failed to load subscriptions',
+      });
+    });
+    return () => { live = false; };
+  }, [page, revision]);
 
   const overrideLimits = async (userId, payload) => {
-    try {
-      await adminApi.overrideSubscription(userId, payload);
-      await fetchSubscriptions();
-    } catch (err) {
-      setError(err?.response?.data?.detail || err?.message || 'Failed to update subscription override');
-      throw err;
-    }
+    await adminApi.overrideSubscription(userId, payload);
+    refetch();
   };
 
   return {
     subscriptions: data.items,
     total: data.total,
+    pageSize: data.page_size ?? 20,
+    paidUsd: data.paid_usd,
+    activePaid: data.active_paid_tiers,
+    freeTiers: data.free_tiers,
     loading,
     error,
-    refetch: fetchSubscriptions,
+    refetch,
     overrideLimits,
   };
 }

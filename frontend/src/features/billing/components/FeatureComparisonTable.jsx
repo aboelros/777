@@ -1,4 +1,3 @@
-import React from 'react';
 import PropTypes from 'prop-types';
 import { Check, X } from 'lucide-react';
 import GlassCard from '@/components/ui/GlassCard';
@@ -36,54 +35,54 @@ export default function FeatureComparisonTable({ plans, t }) {
       </h2>
       <GlassCard className="p-4">
         <div className="overflow-x-auto">
-        <table className="w-full text-start text-sm border-collapse">
-          <thead>
-            <tr className="border-b border-[var(--color-border)]">
-              <th className="py-3 px-4 font-semibold text-[var(--color-text-primary)]">{t('subscription.comparison.header_feature')}</th>
-              {plans.map((plan) => (
-                <th key={plan.tier} className="text-center py-3 px-4 font-semibold text-[var(--color-text-primary)] capitalize">
-                  {plan.name}
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-[var(--color-border)]">
-            {numericFeatures.map((f) => (
-              <tr key={f.key} className="hover:bg-[var(--color-surface-hover)]">
-                <td className="py-3 px-4 text-[var(--color-text-secondary)]">{f.label}</td>
-                {plans.map((plan) => {
-                  const val = plan.limits?.[f.key];
-                  const isUnlimited = val >= 999999;
-                  return (
-                    <td key={plan.tier} className="text-center py-3 px-4 font-medium text-[var(--color-text-primary)] font-numeric">
-                      {isUnlimited ? (
-                        <span className="text-sky-400 font-semibold">{t('subscription.comparison.unlimited')}</span>
-                      ) : f.key === 'storage_gb' ? (
-                        `${val} GB`
-                      ) : (
-                        val?.toLocaleString() ?? '-'
-                      )}
-                    </td>
-                  );
-                })}
-              </tr>
-            ))}
-            {booleanFeatures.map((f) => (
-              <tr key={f.key} className="hover:bg-[var(--color-surface-hover)]">
-                <td className="py-3 px-4 text-[var(--color-text-secondary)]">{f.label}</td>
+          <table className="w-full text-start text-sm border-collapse">
+            <thead>
+              <tr className="border-b border-[var(--color-border)]">
+                <th className="py-3 px-4 font-semibold text-[var(--color-text-primary)]">{t('subscription.comparison.header_feature')}</th>
                 {plans.map((plan) => (
-                  <td key={plan.tier} className="text-center py-3 px-4">
-                    {plan.limits?.[f.key] ? (
-                      <Check className="w-4 h-4 text-emerald-400 mx-auto" />
-                    ) : (
-                      <X className="w-4 h-4 text-slate-500 mx-auto" />
-                    )}
-                  </td>
+                  <th key={plan.tier} className="text-center py-3 px-4 font-semibold text-[var(--color-text-primary)] capitalize">
+                    {plan.name}
+                  </th>
                 ))}
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody className="divide-y divide-[var(--color-border)]">
+              {numericFeatures.map((f) => (
+                <tr key={f.key} className="hover:bg-[var(--color-surface-hover)]">
+                  <td className="py-3 px-4 text-[var(--color-text-secondary)]">{f.label}</td>
+                  {plans.map((plan) => {
+                    const val = plan.limits?.[f.key];
+                    const isUnlimited = val >= 999999;
+                    return (
+                      <td key={plan.tier} className="text-center py-3 px-4 font-medium text-[var(--color-text-primary)] font-numeric">
+                        {isUnlimited ? (
+                          <span className="text-sky-400 font-semibold">{t('subscription.comparison.unlimited')}</span>
+                        ) : f.key === 'storage_gb' ? (
+                          `${val} GB`
+                        ) : (
+                          val?.toLocaleString() ?? '-'
+                        )}
+                      </td>
+                    );
+                  })}
+                </tr>
+              ))}
+              {booleanFeatures.map((f) => (
+                <tr key={f.key} className="hover:bg-[var(--color-surface-hover)]">
+                  <td className="py-3 px-4 text-[var(--color-text-secondary)]">{f.label}</td>
+                  {plans.map((plan) => (
+                    <td key={plan.tier} className="text-center py-3 px-4">
+                      {plan.limits?.[f.key] ? (
+                        <Check className="w-4 h-4 text-emerald-400 mx-auto" />
+                      ) : (
+                        <X className="w-4 h-4 text-slate-500 mx-auto" />
+                      )}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
       </GlassCard>
     </div>

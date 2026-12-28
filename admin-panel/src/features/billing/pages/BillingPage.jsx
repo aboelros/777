@@ -2,11 +2,11 @@
  * Billing and SaaS tier revenue management page.
  */
 
-import React, { useState } from 'react';
+import { useState } from 'react';
 import Card from '@/components/ui/Card';
 import Button from '@/components/ui/Button';
 import MetricCard from '@/features/dashboard/components/MetricCard';
-import { CreditCard, DollarSign, Users, Award } from 'lucide-react';
+import { DollarSign, Users, Award } from 'lucide-react';
 import { useSubscriptions } from '../hooks/useSubscriptions';
 import SubscriptionTable from '../components/SubscriptionTable';
 import PlanRequests from '../components/PlanRequests';
@@ -14,11 +14,8 @@ import TierModal from '../components/TierModal';
 
 export default function BillingPage() {
   const [page, setPage] = useState(1);
-  const { subscriptions, total, loading, error, overrideLimits, refetch } = useSubscriptions(page);
+  const { subscriptions, total, pageSize, paidUsd, activePaid, freeTiers, loading, error, overrideLimits, refetch } = useSubscriptions(page);
   const [modalState, setModalState] = useState({ isOpen: false, subscription: null });
-
-  const totalPaidRevenue = subscriptions.reduce((acc, curr) => acc + (curr.total_paid || 0), 0);
-  const paidAccountsCount = subscriptions.filter((s) => s.tier && s.tier.toLowerCase() !== 'free').length;
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem', width: '100%', minWidth: 0 }}>
@@ -42,32 +39,32 @@ export default function BillingPage() {
       {/* Revenue Summary Cards */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '1.25rem' }}>
         <MetricCard
-          title="Total Paid Volume"
-          value={`$${totalPaidRevenue.toLocaleString('en-US', { minimumFractionDigits: 2 })}`}
-          subtitle="Direct processed subscription fees"
+          title="Recorded payments"
+          value={paidUsd == null ? '—' : Number(paidUsd).toLocaleString('en-US', { style: 'currency', currency: 'USD' })}
+          subtitle="USD receipts excluding internal accounts"
           icon={DollarSign}
           color="#10B981"
           bg="rgba(16, 185, 129, 0.15)"
         />
         <MetricCard
-          title="Paid Merchants"
-          value={paidAccountsCount}
-          subtitle={`Out of ${total} total registered accounts`}
+          title="Active paid tiers"
+          value={activePaid ?? '—'}
+          subtitle="Active non-free plans excluding internal tests"
           icon={Award}
           color="#0EA5E9"
           bg="rgba(14, 165, 233, 0.15)"
         />
         <MetricCard
-          title="Free Tier Merchants"
-          value={total - paidAccountsCount}
-          subtitle="On default platform quotas"
+          title="Free tier records"
+          value={freeTiers ?? '—'}
+          subtitle="Includes free-tier trials"
           icon={Users}
           color="#0EA5E9"
           bg="rgba(14, 165, 233, 0.15)"
         />
       </div>
 
-      <Card title="Active Merchant Plans" subtitle="Manual override available for all registered accounts" noPadding>
+      <Card title="Account subscriptions" subtitle="Manual overrides change entitlements immediately" noPadding>
         <SubscriptionTable
           subscriptions={subscriptions}
           loading={loading}
@@ -79,19 +76,19 @@ export default function BillingPage() {
             <Button variant="secondary" size="sm" disabled={page <= 1 || loading} onClick={() => setPage((p) => Math.max(1, p - 1))}>
               Previous
             </Button>
-            <Button variant="secondary" size="sm" disabled={subscriptions.length < 50 || loading} onClick={() => setPage((p) => p + 1)}>
+            <Button variant="secondary" size="sm" disabled={page * pageSize >= total || loading} onClick={() => setPage((p) => p + 1)}>
               Next
             </Button>
           </div>
         </div>
       </Card>
 
-      <TierModal
+      {modalState.isOpen && <TierModal
         isOpen={modalState.isOpen}
         onClose={() => setModalState({ isOpen: false, subscription: null })}
         subscription={modalState.subscription}
         onSave={overrideLimits}
-      />
+      />}
     </div>
   );
 }
