@@ -1,4 +1,4 @@
-import { apiRequest, API_BASE_URL } from './core';
+import { apiRequest } from './core';
 
 export const projects = {
   list: async () => {
@@ -33,11 +33,13 @@ export const projects = {
     return apiRequest(`/api/v1/projects/${projectId}/members`);
   },
 
-  addMember: async (projectId, email, role = 'worker') => {
-    return apiRequest(`/api/v1/projects/${projectId}/members?member_email=${encodeURIComponent(email)}&role=${role}`, {
-      method: 'POST',
-    });
-  },
+  inbox: () => apiRequest('/api/v1/projects/team/invitations'),
+  sent: id => apiRequest(`/api/v1/projects/${id}/invitations`),
+  grant: (id, payload) => apiRequest(`/api/v1/projects/${id}/invitations`, {
+    method: 'POST', body: JSON.stringify(payload),
+  }),
+  answer: (id, decision) => apiRequest(`/api/v1/projects/team/invitations/${id}/${decision}`, { method: 'POST' }),
+  revoke: (project, id) => apiRequest(`/api/v1/projects/${project}/invitations/${id}`, { method: 'DELETE' }),
 
   updateMemberRole: async (projectId, userId, role) => {
     return apiRequest(`/api/v1/projects/${projectId}/members/${userId}?role=${role}`, {

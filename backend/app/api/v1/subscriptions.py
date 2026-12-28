@@ -14,6 +14,7 @@ from app.core.database import get_db
 from app.core.security import get_current_user_id, require_role
 from app.domains.billing.models import SubscriptionTier
 from app.services.subscription_service import SubscriptionService
+from app.services import plan_changes
 from app.core.subscription_plans import get_all_tiers, get_tier_info
 
 router = APIRouter()
@@ -42,7 +43,7 @@ async def get_subscription_plans() -> Any:
     Get all available subscription plans with pricing and features.
     
     **Returns:**
-    - 5 tiers from Free to Enterprise
+    - 7 tiers from Free to Enterprise
     - Pricing (monthly & annual)
     - Feature lists
     - Usage limits
@@ -69,12 +70,7 @@ async def get_plan_details(tier: str) -> Any:
     """
     Get detailed information about a specific plan.
     
-    **Tiers:**
-    - free: $0/month
-    - starter: $25/month
-    - professional: $99/month
-    - business: $249/month
-    - enterprise: $500/month
+    Returns the current catalog price and limits.
     """
     try:
         # Parse tier
@@ -121,64 +117,35 @@ async def get_my_subscription(
     - Billing information
     - Next billing date
     """
-    subscription_service = SubscriptionService(db)
-    
     try:
-        subscription = await subscription_service.get_user_subscription(UUID(user_id))
-        
-        if not subscription:
-            # Return default free tier subscription
-            from app.core.subscription_plans import get_tier_info
-            from app.domains.billing.models import SubscriptionTier
-            
-            default_subscription = {
-                "tier": SubscriptionTier.FREE.value,
-                "status": "active",
-                "limits": get_tier_info(SubscriptionTier.FREE)["limits"],
-                "usage": {
-                    "messages": 0,
-                    "orders": 0,
-                    "ai_requests": 0,
-                    "projects": 0
-                },
-                "billing_cycle": "monthly",
-                "next_billing_date": None
-            }
-            
-            return {
-                "success": True,
-                "subscription": default_subscription
-            }
-        
-        return {
-            "success": True,
-            "subscription": subscription
-        }
-        
-    except Exception as e:
-        logger.error("Failed to get subscription", error=str(e))
-        # Return default free tier on error
-        from app.core.subscription_plans import get_tier_info
-        from app.domains.billing.models import SubscriptionTier
-        
-        default_subscription = {
-            "tier": SubscriptionTier.FREE.value,
-            "status": "active",
-            "limits": get_tier_info(SubscriptionTier.FREE)["limits"],
-            "usage": {
-                "messages": 0,
-                "orders": 0,
-                "ai_requests": 0,
-                "projects": 0
-            },
-            "billing_cycle": "monthly",
-            "next_billing_date": None
-        }
-        
-        return {
-            "success": True,
-            "subscription": default_subscription
-        }
+        subscription = await SubscriptionService(db).get_user_subscription(UUID(user_id))
+    except Exception as exc:
+        logger.error("Subscription unavailable", error_type=type(exc).__name__)
+        raise HTTPException(503, "Subscription temporarily unavailable") from exc
+    if not subscription:
+        raise HTTPException(404, "Account not found")
+    return {"success": True, "subscription": subscription}
+
+
+@router.get("/change-requests/latest")
+async def latest_change(user_id: str = Depends(get_current_user_id), db: AsyncSession = Depends(get_db)):
+    return await plan_changes.latest(db, UUID(user_id))
+
+
+@router.post("/change-requests", status_code=201)
+async def submit_change(
+    change: plan_changes.Change, user_id: str = Depends(get_current_user_id),
+    db: AsyncSession = Depends(get_db),
+):
+    return await plan_changes.submit(db, UUID(user_id), change)
+
+
+@router.post("/change-requests/{request_id}/cancel")
+async def cancel_change(
+    request_id: UUID, user_id: str = Depends(get_current_user_id),
+    db: AsyncSession = Depends(get_db),
+):
+    return await plan_changes.cancel(db, UUID(user_id), request_id)
 
 
 @router.post("/upgrade")

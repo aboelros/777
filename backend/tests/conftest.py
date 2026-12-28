@@ -6,6 +6,8 @@ import os
 import sys
 
 # Ensure testing flag is established early in test session
+# Storage SDKs must never query cloud instance credentials in the test suite.
+os.environ["AWS_EC2_METADATA_DISABLED"] = "true"
 os.environ["TESTING"] = "true"
 os.environ.setdefault("REQUIRE_TEST_DB_EXPLICIT_AUTHORIZATION", "true")
 os.environ.setdefault("TEST_DATABASE_URL", "postgresql+asyncpg://aisales:secret@localhost:5432/aisales_test")

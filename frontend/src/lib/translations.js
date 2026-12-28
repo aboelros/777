@@ -665,6 +665,7 @@ const translations = {
                 save_amount: "Save {amount} ({percent}%)",
                 more_features: "+{count} more features",
                 buttons: {
+                    request: "Request plan change",
                     current: "Current Plan",
                     start: "Get Started",
                     upgrade: "Upgrade Now"
@@ -1462,6 +1463,7 @@ const translations = {
                 save_amount: "وفر {amount} ({percent}%)",
                 more_features: "+{count} ميزات إضافية",
                 buttons: {
+                    request: "طلب تغيير الباقة",
                     current: "الخطة الحالية",
                     start: "ابدأ الآن",
                     upgrade: "ترقية الآن"

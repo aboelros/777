@@ -3,6 +3,7 @@ import { NavLink } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import {
   LayoutDashboard,
+  Users,
   Plug,
   Bot,
   ShoppingCart,
@@ -36,7 +37,15 @@ import api from '@/services/api';
 export default function Sidebar() {
   const { currentProject } = useProjectStore();
   const { user } = useAuthStore();
-  const { t } = useTranslation();
+  const { t, language } = useTranslation();
+  const { data: invites } = useQuery({
+    queryKey: ['team-inbox', user?.id],
+    queryFn: api.projects.inbox,
+    enabled: !!user?.id,
+    refetchInterval: 60000,
+    retry: false,
+  });
+  const teamLabel = language === 'ar' ? 'أعضاء الفريق' : 'Team members';
   const isAdmin = user?.role === 'admin';
 
   // Share ['message-stats'] queryKey with NotificationBell so React Query deduplicates polling
@@ -75,6 +84,7 @@ export default function Sidebar() {
     { name: t('sidebar.social'), to: '/social-media', icon: Hash },
     { name: t('sidebar.campaigns'), to: '/campaigns', icon: GitBranch },
     { name: t('sidebar.projects'), to: '/projects', icon: Building },
+    { name: invites?.length ? teamLabel + ' (' + invites.length + ')' : teamLabel, to: '/team', icon: Users },
     { name: t('sidebar.integrations'), to: '/integrations', icon: Plug },
     { name: t('sidebar.ai_assistant'), to: '/assistant', icon: Bot },
     { name: t('sidebar.training'), to: '/bot-training', icon: GraduationCap },

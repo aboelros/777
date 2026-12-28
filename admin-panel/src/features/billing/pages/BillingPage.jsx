@@ -9,11 +9,12 @@ import MetricCard from '@/features/dashboard/components/MetricCard';
 import { CreditCard, DollarSign, Users, Award } from 'lucide-react';
 import { useSubscriptions } from '../hooks/useSubscriptions';
 import SubscriptionTable from '../components/SubscriptionTable';
+import PlanRequests from '../components/PlanRequests';
 import TierModal from '../components/TierModal';
 
 export default function BillingPage() {
   const [page, setPage] = useState(1);
-  const { subscriptions, total, loading, error, overrideLimits } = useSubscriptions(page);
+  const { subscriptions, total, loading, error, overrideLimits, refetch } = useSubscriptions(page);
   const [modalState, setModalState] = useState({ isOpen: false, subscription: null });
 
   const totalPaidRevenue = subscriptions.reduce((acc, curr) => acc + (curr.total_paid || 0), 0);
@@ -35,6 +36,8 @@ export default function BillingPage() {
           {error}
         </div>
       )}
+
+      <PlanRequests onReviewed={refetch} />
 
       {/* Revenue Summary Cards */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '1.25rem' }}>

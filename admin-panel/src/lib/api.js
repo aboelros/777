@@ -62,6 +62,8 @@ export const adminApi = {
   updateProject: (projectId, data) => api.patch(`/admin/projects/${projectId}`, data),
 
   // Subscriptions
+  getPlanRequests: () => api.get('/admin/billing/change-requests'),
+  reviewPlanRequest: (id, data) => api.post(`/admin/billing/change-requests/${id}/review`, data),
   getSubscriptions: (page = 1) => api.get(`/admin/billing/subscriptions?page=${page}`),
   overrideSubscription: (userId, data) => api.patch(`/admin/billing/subscriptions/${userId}`, data),
 
