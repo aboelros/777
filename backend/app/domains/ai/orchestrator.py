@@ -280,7 +280,6 @@ class AIOrchestrator:
             system_prompt = base_prompt
             for key, value in tokens.items():
                 system_prompt = system_prompt.replace("{" + key + "}", value)
-            instructions = await self._get_instructions_context(project_id, channel=channel)
             shop = self._get_shop_type_guidelines((project.settings or {}).get("shop_type", "general"))
             customer_language = reply_language(message_content, conversation_history)
             query = CatalogQuery.for_turn(message_content, conversation_history)
@@ -295,7 +294,7 @@ class AIOrchestrator:
                 direct_reply = catalog_reply(query, products, customer_language)
             knowledge = "" if direct_reply else await self._get_knowledge_context(project_id, message_content)
             system_prompt_with_products = "\n".join([
-                system_prompt, shop, instructions, LIVE_SALES_RULES,
+                system_prompt, shop, LIVE_SALES_RULES,
                 f"Reply in {customer_language}.",
                 "Public comment. No tools or private details." if media_type == "comment" else "",
             ])
@@ -306,6 +305,10 @@ class AIOrchestrator:
                 "live_catalog": list(products),
                 "policy_evidence": knowledge,
             }
+            if not direct_reply:
+                training = await self._get_instructions_context(project_id, channel, message_content)
+                if training:
+                    turn["store_training"] = training
             user_prompt = json.dumps(turn, ensure_ascii=False)
 
             from app.services.subscription_service import SubscriptionService
@@ -1298,42 +1301,21 @@ class AIOrchestrator:
             return "Match exact model numbers. Check compatibility against verified specifications."
         return "Help the customer compare products using only documented differences."
 
-    async def _get_instructions_context(self, project_id: UUID, channel: Optional[str] = None) -> str:
-        """Fetch active custom bot instructions for this project, sorted by priority."""
+    async def _get_instructions_context(self, project_id: UUID, channel: str, message: str) -> dict:
+        """Read current approvals every turn. Never reuse another question's matches."""
+        from app.domains.ai.repository import BotInstructionRepository
+        from app.domains.ai.training import select_training
+
         context = self._resolve_context(project_id)
-        from app.services.cache_service import cache
-        cache_key = f"bot_instructions:{context.project_id}:{channel or 'all'}"
-        
-        cached_instructions = await cache.get(cache_key)
-        if cached_instructions:
-            return cached_instructions
-
-        try:
-            from app.domains.ai.repository import BotInstructionRepository
-            inst_repo = BotInstructionRepository(self.db)
-            instructions = await inst_repo.get_active_by_context(context)
-            if not instructions:
-                await cache.set(cache_key, "", expire_seconds=300)
-                return ""
-
-            lines = ["\n\n📌 **SPECIAL STORE & SALES CONVERSATION INSTRUCTIONS:**"]
-            for inst in instructions:
-                # Filter by platform if specified
-                if channel and inst.active_for_platforms and len(inst.active_for_platforms) > 0:
-                    if "all" not in inst.active_for_platforms and channel not in inst.active_for_platforms:
-                        continue
-                lines.append(f"• **{inst.title}** [{inst.category or 'general'}]: {inst.instruction}")
-
-            res = "\n".join(lines)
-            await cache.set(cache_key, res, expire_seconds=300)
-            return res
-        except Exception as e:
-            logger.error("Failed to fetch bot instructions context", error=str(e))
-            try:
-                await self.db.rollback()
-            except Exception:
-                pass
-            return ""
+        rules = await BotInstructionRepository(self.db).get_active_by_context(context)
+        if not rules:
+            return {}
+        selection = select_training(rules, channel, message)
+        # IDs and diagnostic information are for the training inspector only.
+        training = {"rules": [r["instruction"] for r in selection["rules"]]}
+        if example := selection["example"]:
+            training["example"] = {"customer": example["customer"], "reply": example["reply"]}
+        return training
 
     async def _get_knowledge_context(self, project_id: UUID, query: str) -> str:
         """Fetch relevant knowledge base items for the given query, with caching and strict tenant scoping."""

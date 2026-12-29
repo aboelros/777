@@ -348,16 +348,16 @@ const translations = {
         },
         bot_training: {
             title: "Bot Training Center",
-            subtitle: "Supercharge your AI with custom instructions and knowledge",
+            subtitle: "Teach the assistant with examples and test how it chooses a reply.",
             tabs: {
-                persona: "Human Persona & Voice",
-                instructions: "AI Instructions",
+                persona: "Persona & voice",
+                instructions: "Rules & examples",
                 tools: "AI Tools & Capabilities",
                 knowledge: "Knowledge Base (RAG)"
             },
             buttons: {
                 auto_train: "Auto-Train AI",
-                add_instruction: "Add Instruction",
+                add_instruction: "Add rule",
                 add_knowledge: "Add Knowledge",
                 scrape_url: "Scrape URL",
                 edit: "Edit",
@@ -381,7 +381,7 @@ const translations = {
             },
             modals: {
                 edit_instruction: "Edit Instruction",
-                add_instruction: "Add Instruction",
+                add_instruction: "Add rule",
                 edit_knowledge: "Edit Knowledge",
                 add_knowledge: "Add Knowledge",
                 scrape_title: "Scrape URL",
@@ -1145,16 +1145,16 @@ const translations = {
         },
         bot_training: {
             title: "مركز تدريب البوت",
-            subtitle: "قم بتعزيز ذكاء البوت بتعليمات ومعرفة مخصصة",
+            subtitle: "درّب المساعد بأمثلة من متجرك واختبر إزاي بيختار الرد.",
             tabs: {
-                persona: "شخصية وهوية البائع البشري",
-                instructions: "تعليمات الذكاء الاصطناعي",
+                persona: "شخصية المساعد",
+                instructions: "القواعد والأمثلة",
                 tools: "أدوات وقدرات البوت",
                 knowledge: "قاعدة المعرفة (RAG)"
             },
             buttons: {
                 auto_train: "تدريب تلقائي",
-                add_instruction: "إضافة تعليمات",
+                add_instruction: "إضافة قاعدة",
                 add_knowledge: "إضافة معرفة",
                 scrape_url: "سحب من رابط",
                 edit: "تعديل",
@@ -1178,7 +1178,7 @@ const translations = {
             },
             modals: {
                 edit_instruction: "تعديل التعليمات",
-                add_instruction: "إضافة تعليمات",
+                add_instruction: "إضافة قاعدة",
                 edit_knowledge: "تعديل المعرفة",
                 add_knowledge: "إضافة معرفة",
                 scrape_title: "سحب من رابط",

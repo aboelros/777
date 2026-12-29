@@ -292,3 +292,26 @@ async def test_checkout_requires_confirmation_and_a_matching_summary(live, messa
         assert "999.90 EGP" in result["response"]
         assert runtime._create_order.await_args.kwargs["customer_phone"] == "000"
     runtime.gemini.generate_response.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_live_provider_gets_only_the_active_channel_example(live):
+    from app.domains.ai.repository import BotInstructionRepository
+
+    runtime, meter, _ = live
+    del runtime._get_instructions_context
+    rule = SimpleNamespace(id=uuid4(), is_active=True, priority=10, title="Sizing",
+                           active_for_topics=["sizing"], active_for_platforms=["whatsapp"],
+                           instruction="Ask for style", examples=[
+                               {"customer": "مش عارف مقاسي", "reply": "بتختار مقاس أنهي موديل؟"},
+                               {"customer": "plus size", "reply": "other reply"},
+                           ])
+    with patch.object(BotInstructionRepository, "get_active_by_context", AsyncMock(return_value=[rule])):
+        result = await runtime.process_customer_message(uuid4(), "مش عارف مقاسي", "whatsapp")
+        assert result["status"] == "success", result
+        prompt = json.loads(meter.generate.await_args.kwargs["prompt"])
+        assert prompt["store_training"] == {"rules": ["Ask for style"], "example": rule.examples[0]}
+        assert "other reply" not in str(prompt)
+        rule.is_active = False
+        await runtime.process_customer_message(uuid4(), "مش عارف مقاسي", "whatsapp")
+        assert "Ask for style" not in meter.generate.await_args.kwargs["prompt"]

@@ -1,6 +1,5 @@
-import React from 'react';
 import { motion } from 'framer-motion';
-import { BookOpen, Edit2, Trash2, Plus, Zap, FileText } from 'lucide-react';
+import { BookOpen, Edit2, Trash2, FileText } from 'lucide-react';
 
 const QUICK_KNOWLEDGE_TEMPLATES = [
   {
@@ -25,7 +24,6 @@ export default function KnowledgeTab({
   onAdd,
   onEdit,
   onDelete,
-  onScrape,
   onApplyTemplate,
 }) {
   return (
@@ -55,16 +53,9 @@ export default function KnowledgeTab({
           <BookOpen className="w-16 h-16 text-gray-600 mx-auto" />
           <h3 className="text-xl font-bold text-white">قاعدة المعرفة فارغة</h3>
           <p className="text-gray-400 max-w-md mx-auto text-sm">
-            أضف سياسات المتجر، أوقات العمل، مصاريف الشحن، أو اسحب محتوى صفحات الأسئلة الشائعة من موقعك.
+            أضف سياسات المتجر، أوقات العمل، مصاريف الشحن.
           </p>
           <div className="flex justify-center gap-3 pt-2">
-            <button
-              onClick={onScrape}
-              className="flex items-center gap-2 px-5 py-2.5 bg-gradient-to-r from-emerald-500 to-teal-600 text-white rounded-xl font-bold text-sm hover:from-emerald-600 hover:to-teal-700 transition-all shadow-lg shadow-emerald-500/20"
-            >
-              <Zap className="w-4 h-4" />
-              سحب من رابط صفحة (URL)
-            </button>
             <button
               onClick={onAdd}
               className="px-5 py-2.5 bg-accent-primary text-white rounded-xl font-bold text-sm hover:bg-accent-600 transition-all"

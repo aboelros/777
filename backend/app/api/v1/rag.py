@@ -9,7 +9,7 @@ import structlog
 
 from app.core.database import get_db
 from app.core.context import TenantContext
-from app.api.dependencies.tenant import get_tenant_context
+from app.api.dependencies.tenant import get_tenant_context, training_editor
 from app.domains.ai.rag.service_document import KnowledgeDocumentService
 from app.domains.ai.rag.ingestion import DocumentExtractor, DocumentIngestionError
 from app.domains.ai.rag.hybrid_retriever import HybridRetriever
@@ -30,7 +30,7 @@ logger = structlog.get_logger(__name__)
 async def upload_document_file(
     project_id: UUID,
     file: UploadFile = File(...),
-    tenant: TenantContext = Depends(get_tenant_context),
+    tenant: TenantContext = Depends(training_editor),
     db: AsyncSession = Depends(get_db)
 ) -> Any:
     """Uploads and ingests a TXT, DOCX, or PDF document file for the project."""
@@ -58,7 +58,7 @@ async def upload_document_file(
 async def ingest_document_text(
     project_id: UUID,
     request: DocumentTextIngestRequest,
-    tenant: TenantContext = Depends(get_tenant_context),
+    tenant: TenantContext = Depends(training_editor),
     db: AsyncSession = Depends(get_db)
 ) -> Any:
     """Directly ingests structured text, policy, or FAQ for the project."""
@@ -111,7 +111,7 @@ async def get_project_document(
 async def delete_project_document(
     project_id: UUID,
     document_id: UUID,
-    tenant: TenantContext = Depends(get_tenant_context),
+    tenant: TenantContext = Depends(training_editor),
     db: AsyncSession = Depends(get_db)
 ) -> None:
     """Deletes a document and all cascading chunks."""
@@ -124,7 +124,7 @@ async def delete_project_document(
 @router.post("/{project_id}/reindex", status_code=status.HTTP_200_OK)
 async def reindex_project_documents(
     project_id: UUID,
-    tenant: TenantContext = Depends(get_tenant_context),
+    tenant: TenantContext = Depends(training_editor),
     db: AsyncSession = Depends(get_db)
 ) -> Any:
     """Triggers synchronous or background re-indexing of all tenant documents."""
@@ -146,6 +146,7 @@ async def test_retrieval(
         session=db,
         project_id=tenant.project_id,
         query=request.query,
+        min_similarity_threshold=0.25,  # Same confidence threshold as customer replies.
         top_k=request.top_k
     )
 

@@ -52,8 +52,10 @@ class AIService:
         async with self.uow as uow:
             repo = BotInstructionRepository(uow.session)
             instruction = await repo.create_instruction(context, data)
-            await uow.commit()
+            # Load defaults while the transaction-local tenant context is still bound.
+            await uow.session.flush()
             await uow.session.refresh(instruction)
+            await uow.commit()
             logger.info("Bot instruction created", instruction_id=str(instruction.id), project_id=str(context.project_id))
             return instruction
 
@@ -68,8 +70,10 @@ class AIService:
                     status_code=status.HTTP_404_NOT_FOUND,
                     detail="Instruction not found"
                 )
-            await uow.commit()
+            # Load defaults while the transaction-local tenant context is still bound.
+            await uow.session.flush()
             await uow.session.refresh(instruction)
+            await uow.commit()
             logger.info("Bot instruction updated", instruction_id=str(instruction.id), project_id=str(context.project_id))
             return instruction
 

@@ -107,3 +107,9 @@ async def get_tenant_context(
 ) -> TenantContext:
     """FastAPI path-based dependency wrapping resolve_tenant_context."""
     return await resolve_tenant_context(project_id, UUID(user_id), db)
+
+async def training_editor(context: TenantContext = Depends(get_tenant_context)) -> TenantContext:
+    """Only the project owner and project admins can change customer-facing training."""
+    if context.role not in {"owner", "admin"}:
+        raise HTTPException(status_code=403, detail="Only project owners and admins can change training.")
+    return context

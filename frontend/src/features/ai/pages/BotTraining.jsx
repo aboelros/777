@@ -1,8 +1,8 @@
 import { useState } from 'react';
-import { motion } from 'framer-motion';
+import { toast } from 'sonner';
 import {
   GraduationCap, Plus, Search, BookOpen,
-  Sparkles, User, Wrench, Zap
+  Sparkles, User, Wrench
 } from 'lucide-react';
 import { useProjectStore } from '@/store/projectStore';
 import { useTranslation } from '@/lib/translations';
@@ -16,22 +16,28 @@ import ToolsTab from '../components/ToolsTab';
 import KnowledgeTab from '../components/KnowledgeTab';
 import InstructionModal from '../components/InstructionModal';
 import KnowledgeModal from '../components/KnowledgeModal';
-import ScrapeModal from '../components/ScrapeModal';
+import LiveSources from '../components/LiveSources';
 import { useBotTrainingData } from '../components/useBotTrainingData';
 
 export default function BotTraining() {
   const { currentProject } = useProjectStore();
   const { t } = useTranslation();
+  if (!currentProject) return <NoProjectState subtitle={t('bot_training.subtitle')} />;
+  return <TrainingWorkspace key={currentProject.id} currentProject={currentProject} />;
+}
+
+function TrainingWorkspace({ currentProject }) {
+  const { t, language } = useTranslation();
+  const ar = language === 'ar';
   const [searchTerm, setSearchTerm] = useState('');
-  const [activeTab, setActiveTab] = useState('persona');
+  const [activeTab, setActiveTab] = useState('instructions');
 
   const [showAddModal, setShowAddModal] = useState(false);
-  const [showScrapeModal, setShowScrapeModal] = useState(false);
   const [editingInstruction, setEditingInstruction] = useState(null);
   const [editingKnowledge, setEditingKnowledge] = useState(null);
 
   const {
-    instructions,
+    instructions, instructionsQuery, canEdit,
     createInstructionMutation,
     updateInstructionMutation,
     deleteInstructionMutation,
@@ -40,153 +46,128 @@ export default function BotTraining() {
     createKnowledgeMutation,
     updateKnowledgeMutation,
     deleteKnowledgeMutation,
-    scrapeMutation,
   } = useBotTrainingData(currentProject, activeTab);
 
-  if (!currentProject) {
-    return <NoProjectState subtitle={t('bot_training.subtitle') || 'Select a project to train AI persona, knowledge base, and automated actions'} />;
-  }
-
-  const filteredInstructions = instructions.filter(
-    (i) => i.title.toLowerCase().includes(searchTerm.toLowerCase()) || i.instruction.toLowerCase().includes(searchTerm.toLowerCase())
-  );
+  const busy = [createInstructionMutation, updateInstructionMutation, deleteInstructionMutation, seedMutation]
+    .some(mutation => mutation.isPending);
   const filteredKnowledge = knowledgeItems.filter(
     (k) => k.title.toLowerCase().includes(searchTerm.toLowerCase()) || k.content.toLowerCase().includes(searchTerm.toLowerCase())
   );
 
   const TABS = [
-    { id: 'persona', label: t('bot_training.tabs.persona') || 'Human Persona & Voice', icon: User },
     { id: 'instructions', label: t('bot_training.tabs.instructions') || 'AI Instructions', icon: Sparkles },
+    { id: 'persona', label: t('bot_training.tabs.persona'), icon: User },
     { id: 'tools', label: t('bot_training.tabs.tools') || 'AI Tools & Capabilities', icon: Wrench },
     { id: 'knowledge', label: t('bot_training.tabs.knowledge') || 'Knowledge Base (RAG)', icon: BookOpen },
   ];
 
   return (
-    <div className="p-6 max-w-7xl mx-auto space-y-6">
+    <div className="mx-auto max-w-7xl px-4 py-6 md:px-7 space-y-6">
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
-          <h1 className="text-3xl font-bold flex items-center gap-3 text-text-primary tracking-tight">
+          <h1 className="text-2xl font-bold flex items-center gap-3 text-primary tracking-tight">
             <span className="p-2.5 rounded-xl bg-brand-primary/10 border border-brand-primary/20 text-brand-primary">
               <GraduationCap className="w-6 h-6" />
             </span>
             {t('bot_training.title')}
           </h1>
-          <p className="text-sm text-text-secondary mt-1">{t('bot_training.subtitle')}</p>
+          <p className="text-sm text-secondary mt-1">{t('bot_training.subtitle')}</p>
         </div>
 
         <div className="flex items-center gap-2">
-          {activeTab === 'instructions' && (
+          {activeTab === 'instructions' && canEdit && (
             <Button
-              onClick={() => setShowAddModal(true)}
+              onClick={() => setEditingInstruction({})}
+              disabled={busy}
               variant="primary"
               leftIcon={Plus}
             >
               {t('bot_training.buttons.add_instruction') || 'Add Instruction'}
             </Button>
           )}
-          {activeTab === 'knowledge' && (
-            <>
-              <Button
-                onClick={() => setShowScrapeModal(true)}
-                variant="secondary"
-                leftIcon={Zap}
-              >
-                {t('bot_training.buttons.scrape_url') || 'Scrape URL'}
-              </Button>
-              <Button
-                onClick={() => setShowAddModal(true)}
-                variant="primary"
-                leftIcon={Plus}
-              >
-                {t('bot_training.buttons.add_knowledge') || 'Add Knowledge'}
-              </Button>
-            </>
-          )}
         </div>
       </div>
 
-      <div className="flex items-center gap-2 border-b border-border pb-2 overflow-x-auto">
+      <div className="flex items-center gap-2 border-b border-white/10 pb-2 overflow-x-auto">
         {TABS.map((tab) => {
           const Icon = tab.icon;
           const isActive = activeTab === tab.id;
           return (
             <button
               key={tab.id}
-              onClick={() => setActiveTab(tab.id)}
-              className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold transition-all relative ${
-                isActive ? 'text-text-primary bg-surface-subtle border border-border' : 'text-text-muted hover:text-text-primary hover:bg-surface-subtle/50'
+              aria-pressed={isActive}
+              onClick={() => { setActiveTab(tab.id); setSearchTerm(''); }}
+              className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold transition-all whitespace-nowrap relative border border-transparent ${
+                isActive ? 'text-primary bg-brand-accent/10 border-brand-accent/30' : 'text-muted hover:text-primary hover:bg-surface-subtle/50'
               }`}
             >
               <Icon className={`w-4 h-4 ${isActive ? 'text-brand-primary' : ''}`} />
               {tab.label}
-              {isActive && (
-                <motion.div layoutId="trainingTabIndicator" className="absolute bottom-0 left-2 right-2 h-0.5 bg-brand-primary" />
-              )}
             </button>
           );
         })}
       </div>
 
-      {(activeTab === 'instructions' || activeTab === 'knowledge') && (
-        <div className="glass-panel p-3 rounded-2xl border border-border">
-          <Input
-            icon={Search}
-            placeholder={t('bot_training.search_placeholder') || 'Filter entries...'}
-            value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
-          />
-        </div>
-      )}
-
       {activeTab === 'persona' && <PersonaSettingsTab />}
 
       {activeTab === 'instructions' && (
-        <InstructionsTab
-          instructions={filteredInstructions}
-          onAdd={() => setShowAddModal(true)}
-          onEdit={(inst) => setEditingInstruction(inst)}
-          onDelete={(id) => {
-            if (window.confirm('Delete this instruction?')) {
-              deleteInstructionMutation.mutate(id);
-            }
-          }}
-          onSeed={() => seedMutation.mutate()}
-          isSeeding={seedMutation.isPending}
-        />
+        instructionsQuery.isLoading ? <p role="status">{ar ? 'تحميل التدريب…' : 'Loading training…'}</p>
+          : instructionsQuery.isError ? <Button onClick={() => instructionsQuery.refetch()}>{ar ? 'تعذّر التحميل، حاول تاني' : 'Could not load training. Retry'}</Button>
+            : <InstructionsTab
+              projectId={currentProject.id} instructions={instructions} canEdit={canEdit}
+              revision={instructionsQuery.dataUpdatedAt} busy={busy}
+              onAdd={setEditingInstruction} onEdit={setEditingInstruction}
+              onToggle={r => updateInstructionMutation.mutate({ id: r.id, data: { is_active: !r.is_active } }, {
+                onError: () => toast.error(ar ? 'تعذّر تغيير الحالة' : 'Could not change status'),
+              })}
+              onDelete={id => {
+                if (window.confirm(ar ? 'حذف القاعدة وكل أمثلتها؟' : 'Delete this rule and its examples?')) {
+                  deleteInstructionMutation.mutate(id);
+                }
+              }}
+              onSeed={() => seedMutation.mutate()}
+            />
       )}
 
       {activeTab === 'tools' && <ToolsTab />}
 
       {activeTab === 'knowledge' && (
-        <KnowledgeTab
-          items={filteredKnowledge}
-          onAdd={() => setShowAddModal(true)}
-          onEdit={(item) => setEditingKnowledge(item)}
-          onDelete={(id) => {
-            if (window.confirm('Delete this knowledge item?')) {
-              deleteKnowledgeMutation.mutate(id);
-            }
-          }}
-          onScrape={() => setShowScrapeModal(true)}
-          onApplyTemplate={(tmpl) => setEditingKnowledge({ ...tmpl, is_active: true })}
-        />
+        <>
+          <LiveSources projectId={currentProject.id} canEdit={canEdit} notes={knowledgeItems} />
+          {knowledgeItems.length > 0 && canEdit && <details className="space-y-4">
+            <summary className="text-secondary cursor-pointer">{ar ? 'الملاحظات السابقة' : 'Previous notes'} · {knowledgeItems.length}</summary>
+            <p className="text-sm text-secondary">{ar ? 'لن تُنشر الملاحظات تلقائيًا. انسخ الملاحظة في «إضافة مصدر» وراجعها قبل نشرها.' : 'Notes are not automatically published. Copy a note in Add source and review it before publishing.'}</p>
+            <div className="glass-panel p-3 rounded-2xl border border-white/10">
+              <Input
+                icon={Search}
+                placeholder={t('bot_training.search_placeholder') || 'Filter entries...'}
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+              />
+            </div>
+            <KnowledgeTab
+              items={filteredKnowledge}
+              onAdd={() => setShowAddModal(true)}
+              onEdit={(item) => setEditingKnowledge(item)}
+              onDelete={(id) => {
+                if (window.confirm(ar ? 'حذف الملاحظة؟' : 'Delete this note?')) {
+                  deleteKnowledgeMutation.mutate(id);
+                }
+              }}
+              onApplyTemplate={(tmpl) => setEditingKnowledge({ ...tmpl, is_active: true })}
+            />
+          </details>}
+        </>
       )}
 
-      <InstructionModal
-        show={(showAddModal && activeTab === 'instructions') || !!editingInstruction}
+      {editingInstruction && canEdit && <InstructionModal
         instruction={editingInstruction}
-        onClose={() => {
-          setShowAddModal(false);
-          setEditingInstruction(null);
-        }}
-        onSave={(data) => {
-          if (editingInstruction) {
-            updateInstructionMutation.mutate({ id: editingInstruction.id, data }, { onSuccess: () => setEditingInstruction(null) });
-          } else {
-            createInstructionMutation.mutate(data, { onSuccess: () => setShowAddModal(false) });
-          }
-        }}
-      />
+        saving={busy}
+        onClose={() => setEditingInstruction(null)}
+        onSave={data => editingInstruction.id
+          ? updateInstructionMutation.mutateAsync({ id: editingInstruction.id, data })
+          : createInstructionMutation.mutateAsync(data)}
+      />}
 
       <KnowledgeModal
         show={(showAddModal && activeTab === 'knowledge') || !!editingKnowledge}
@@ -204,12 +185,6 @@ export default function BotTraining() {
         }}
       />
 
-      <ScrapeModal
-        show={showScrapeModal}
-        onClose={() => setShowScrapeModal(false)}
-        onScrape={(url) => scrapeMutation.mutate(url, { onSuccess: () => setShowScrapeModal(false) })}
-        isLoading={scrapeMutation.isPending}
-      />
     </div>
   );
 }

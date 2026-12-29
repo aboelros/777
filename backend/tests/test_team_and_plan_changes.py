@@ -8,7 +8,7 @@ from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
 
-from app.api.v1 import admin, projects, subscriptions
+from app.api.v1 import admin, bot_training, projects, rag, subscriptions
 from app.core.database import AsyncSessionLocal, get_db
 from app.core.security import create_access_token
 from app.domains.auth.models import User, UserRole
@@ -45,6 +45,8 @@ async def workspace():
     api.include_router(projects.router, prefix="/projects")
     api.include_router(subscriptions.router, prefix="/subscriptions")
     api.include_router(admin.router, prefix="/admin")
+    api.include_router(rag.router, prefix="/projects")
+    api.include_router(bot_training.router, prefix="/training")
     api.dependency_overrides[get_db] = runtime_db
     async with AsyncClient(transport=ASGITransport(app=api), base_url="http://test") as client:
         async def call(who, method, path, **kwargs):
