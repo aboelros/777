@@ -166,38 +166,29 @@ class AdminService:
 
     @staticmethod
     async def list_subscriptions(
-        db: AsyncSession, page: int = 1, page_size: int = 20
+        db: AsyncSession, *, actor_id: UUID, page: int = 1, page_size: int = 20
     ) -> Dict[str, Any]:
-        """Retrieve all subscription records with owner information and usage limits."""
-        query = select(Subscription, User).join(User, Subscription.user_id == User.id).order_by(
-            desc(Subscription.created_at)
-        )
-        total_stmt = select(func.count(Subscription.id))
-        total_res = await db.execute(total_stmt)
-        total = total_res.scalar_one()
-
-        items_res = await db.execute(
-            query.offset((page - 1) * page_size).limit(page_size)
-        )
-        rows = items_res.all()
-
-        items = []
-        for sub, user in rows:
-            items.append({
-                "id": str(sub.id),
-                "user_id": str(user.id),
-                "user_email": user.email,
-                "user_name": user.name,
-                "tier": sub.tier.value if hasattr(sub.tier, "value") else str(sub.tier),
-                "status": sub.status.value if hasattr(sub.status, "value") else str(sub.status),
-                "limit_messages": sub.limit_messages,
-                "limit_orders": sub.limit_orders,
-                "limit_ai_requests": sub.limit_ai_requests,
-                "total_paid": sub.total_paid,
-                "created_at": sub.created_at.isoformat() if sub.created_at else None,
-            })
-
-        return {"total": total, "page": page, "page_size": page_size, "items": items}
+        """Use the admin projection without relaxing account-scoped RLS or exposing provider data."""
+        await db.execute(text("SELECT set_config('app.current_user_id', :uid, true)"), {"uid": str(actor_id)})
+        if not await db.scalar(text("""
+            SELECT 1 FROM public.users WHERE id=:uid AND is_active AND role::text='ADMIN'
+        """), {"uid": actor_id}):
+            from fastapi import HTTPException
+            raise HTTPException(403, "Active administrator required")
+        overview = (await db.execute(text("""
+            SELECT count(*) AS total,
+                   count(*) FILTER (WHERE status='active' AND tier<>'free'
+                                   AND billing_cycle<>'internal_owner_test') AS active_paid_tiers,
+                   count(*) FILTER (WHERE tier='free') AS free_tiers,
+                   coalesce(sum(total_paid) FILTER (WHERE currency='USD'
+                                AND billing_cycle<>'internal_owner_test'),0) AS paid_usd
+            FROM public.admin_subscription_directory
+        """))).mappings().one()
+        rows = (await db.execute(text("""
+            SELECT * FROM public.admin_subscription_directory
+            ORDER BY created_at DESC, id LIMIT :size OFFSET :offset
+        """), {"size": page_size, "offset": (page - 1) * page_size})).mappings()
+        return {**overview, "page": page, "page_size": page_size, "items": [dict(r) for r in rows]}
 
     @staticmethod
     async def override_subscription(

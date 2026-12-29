@@ -38,11 +38,11 @@ class ProjectMemberRepository(BaseRepository[ProjectMember]):
     def __init__(self, session: AsyncSession):
         super().__init__(ProjectMember, session)
 
-    async def get_member_projects(self, user_id: UUID) -> List[Tuple[ProjectMember, Project, str]]:
+    async def get_member_projects(self, user_id: UUID) -> List[Tuple[ProjectMember, Project, Optional[str]]]:
         result = await self.session.execute(
             select(self.model, Project, User.name)
             .join(Project, self.model.project_id == Project.id)
-            .join(User, Project.owner_id == User.id)
+            .outerjoin(User, Project.owner_id == User.id)
             .where(self.model.user_id == user_id)
             .order_by(Project.created_at.desc())
         )

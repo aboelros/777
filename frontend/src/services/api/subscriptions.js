@@ -1,4 +1,4 @@
-import { apiRequest, API_BASE_URL } from './core';
+import { apiRequest } from './core';
 
 export const subscriptions = {
   getPlans: async () => {
@@ -21,16 +21,9 @@ export const subscriptions = {
     return apiRequest('/api/v1/subscriptions/overages');
   },
 
-  upgrade: async (data) => {
-    return apiRequest('/api/v1/subscriptions/upgrade', {
-      method: 'POST',
-      body: JSON.stringify(data),
-    });
-  },
-
-  cancel: async () => {
-    return apiRequest('/api/v1/subscriptions/cancel', {
-      method: 'POST',
-    });
-  },
+  latestChange: () => apiRequest('/api/v1/subscriptions/change-requests/latest'),
+  requestChange: data => apiRequest('/api/v1/subscriptions/change-requests', {
+    method: 'POST', body: JSON.stringify(data),
+  }),
+  withdraw: id => apiRequest(`/api/v1/subscriptions/change-requests/${id}/cancel`, { method: 'POST' }),
 };

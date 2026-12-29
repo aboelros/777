@@ -1,139 +1,110 @@
 import { useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { motion } from 'framer-motion';
-import { Crown, Zap, Users, TrendingUp, Star, Sparkles, AlertCircle } from 'lucide-react';
+import { Crown, Zap, Users, TrendingUp, Star, Layers, Rocket } from 'lucide-react';
 import { toast } from 'sonner';
 import api from '@/services/api';
 import { useTranslation } from '@/lib/translations';
+import { useAuthStore } from '@/store/authStore';
 import CurrentSubscriptionBanner from '@/features/billing/components/CurrentSubscriptionBanner';
 import PricingPlanCard from '@/features/billing/components/PricingPlanCard';
 import FeatureComparisonTable from '@/features/billing/components/FeatureComparisonTable';
 import Button from '@/components/ui/Button';
 
+const billing = api.subscriptions;
+const getTierIcon = tier => ({ starter: Zap, growth: Layers, professional: Users, scale: Rocket, business: TrendingUp, enterprise: Crown }[tier] || Star);
+const getTierColor = tier => ({
+  starter: 'from-blue-500 to-sky-600', growth: 'from-teal-500 to-cyan-600',
+  professional: 'from-sky-500 to-blue-600', scale: 'from-indigo-500 to-violet-600',
+  business: 'from-amber-500 to-orange-600', enterprise: 'from-amber-400 to-yellow-600'
+}[tier] || 'from-slate-500 to-slate-700');
+
 export default function Subscription() {
-  const [billingCycle, setBillingCycle] = useState('monthly');
-  const queryClient = useQueryClient();
-  const { t } = useTranslation();
-
-  const { data: plansData, isLoading: plansLoading, error: plansError } = useQuery({
-    queryKey: ['subscription-plans'],
-    queryFn: () => api.subscriptions.getPlans(),
+  const [cycle, setCycle] = useState('monthly');
+  const client = useQueryClient();
+  const { t, language } = useTranslation();
+  const uid = useAuthStore(s => s.user?.id);
+  const ar = language === 'ar';
+  const tr = (arabic, english) => ar ? arabic : english;
+  const key = ['account-billing', uid];
+  const catalog = useQuery({ queryKey: ['subscription-plans'], queryFn: billing.getPlans });
+  const account = useQuery({
+    queryKey: [...key, 'current'], queryFn: billing.getMySubscription, staleTime: 0, refetchInterval: 30000,
   });
-
-  const plans = Array.isArray(plansData) ? plansData : (plansData?.plans || []);
-
-  const { data: mySubscription, isLoading, error: subError } = useQuery({
-    queryKey: ['my-subscription'],
-    queryFn: () => api.subscriptions.getMySubscription(),
+  const history = useQuery({
+    queryKey: [...key, 'latest'], queryFn: billing.latestChange, staleTime: 0, refetchInterval: 30000,
   });
-
-  const upgradeMutation = useMutation({
-    mutationFn: (tier) => api.subscriptions.upgrade({ tier, billing_cycle: billingCycle }),
-    onSuccess: (data) => {
-      toast.success(data?.message || 'Plan updated successfully');
-      queryClient.invalidateQueries(['my-subscription']);
-    },
-    onError: () => toast.error('Failed to change plan')
+  const plans = catalog.data?.plans || [];
+  const current = account.data?.subscription;
+  const latest = history.data?.request;
+  const pending = latest?.status === 'pending';
+  const refresh = () => client.invalidateQueries({ queryKey: key });
+  const mutation = useMutation({
+    mutationFn: action => action.cancel ? billing.withdraw(action.cancel) : billing.requestChange(action),
+    onSuccess: (_, action) => toast.success(action.cancel ? tr('تم سحب الطلب', 'Request withdrawn') :
+      tr('تم تسجيل الطلب للمراجعة', 'Request submitted for review')),
+    onError: () => toast.error(tr('تعذر تنفيذ الطلب. راجع آخر حالة.', 'Request failed. Check its latest status.')),
+    onSettled: refresh,
   });
-
-  const getTierIcon = (tier) => ({ starter: Zap, professional: Users, business: TrendingUp, enterprise: Crown }[tier] || Star);
-  const getTierColor = (tier) => ({
-    free: 'from-slate-500 to-slate-700',
-    starter: 'from-blue-500 to-sky-600',
-    professional: 'from-sky-500 to-blue-600',
-    business: 'from-amber-500 to-orange-600',
-    enterprise: 'from-amber-400 to-yellow-600'
-  }[tier] || 'from-slate-500 to-slate-700');
-
-  const getPrice = (plan) => (billingCycle === 'monthly' ? plan.monthly_price : Math.round(plan.annual_price / 12));
-  const getSavings = (plan) => {
-    if (billingCycle === 'annually' && plan.monthly_price > 0) {
-      const monthlyCost = plan.monthly_price * 12;
-      const savings = monthlyCost - plan.annual_price;
-      return { amount: savings, percentage: Math.round((savings / monthlyCost) * 100) };
-    }
-    return null;
+  const price = plan => cycle === 'monthly' ? plan.monthly_price : plan.annual_price;
+  const savings = plan => {
+    const total = 12 * plan.monthly_price;
+    const amount = total - plan.annual_price;
+    return cycle === 'annually' && amount > 0 ? { amount, percentage: Math.round(100 * amount / total) } : null;
   };
-
-  const isCurrentTier = (tier) => mySubscription?.tier === tier || mySubscription?.subscription?.tier === tier;
-
+  const request = tier => {
+    const plan = plans.find(p => p.tier === tier);
+    const term = tier === 'free' ? 'monthly' : cycle;
+    const summary = plan.name + ' · $' + price(plan) + ' · ' + t('subscription.billing.' + term);
+    if (window.confirm(summary + '\n' + tr('إرسال طلب للمراجعة؟ لن يتم خصم مبلغ الآن.', 'Submit for review? No charge will be made now.')))
+      mutation.mutate({ tier, billing_cycle: term });
+  };
+  const error = catalog.isError || account.isError || history.isError;
+  const ready = !error && current && history.data && plans.length > 0;
+  const labels = {
+    pending: tr('قيد المراجعة', 'Pending review'), declined: tr('مرفوض', 'Declined'),
+    completed: tr('تم التفعيل', 'Activated'), cancelled: tr('تم سحبه', 'Withdrawn'),
+  };
   return (
-    <div className="min-h-screen p-6 max-w-7xl mx-auto space-y-8">
-      {/* Header */}
-      <div className="text-center space-y-3">
-        <motion.div initial={{ opacity: 0, y: -10 }} animate={{ opacity: 1, y: 0 }} className="inline-flex items-center gap-2 px-3.5 py-1.5 bg-sky-500/10 border border-sky-500/20 rounded-full">
-          <Sparkles className="w-4 h-4 text-sky-400" />
-          <span className="text-sky-400 text-xs font-semibold uppercase tracking-wider">Automio Pricing & Plans</span>
-        </motion.div>
-        <h1 className="text-3xl md:text-4xl font-bold text-[var(--color-text-primary)]">
-          Simple, Predictable Pricing Built for Scale
-        </h1>
-        <p className="text-sm text-[var(--color-text-muted)] max-w-xl mx-auto">
-          Scale your customer messaging, AI automation, and order management with transparent usage tiers.
-        </p>
-      </div>
-
-      {/* Error / Loading States */}
-      {(plansError || subError) && (
-        <div className="p-4 rounded-xl bg-red-500/10 border border-red-500/30 text-red-400 flex items-center gap-3 text-sm">
-          <AlertCircle className="w-5 h-5 shrink-0" />
-          <span>Unable to load live subscription or plan data. Please refresh or try again later.</span>
+    <div className="mx-auto w-full max-w-7xl space-y-7 p-4 sm:p-7" dir={ar ? 'rtl' : 'ltr'}>
+      <header className="flex flex-wrap items-center justify-between gap-4">
+        <h1 className="text-3xl font-bold text-[var(--color-text-primary)]">{t('subscription.title')}</h1>
+        <Link className="flex items-center gap-2 text-sm font-semibold text-sky-400" to="/team"><Users size={17}/>{tr('إدارة الفريق', 'Manage team')}</Link>
+      </header>
+      {(error || (!catalog.isLoading && !plans.length)) && <div role="alert" className="flex flex-wrap items-center gap-3 text-rose-300">
+        {tr('تعذر تحميل بيانات الاشتراك.', 'Could not load billing data.')}
+        <Button variant="outline" onClick={() => { refresh(); catalog.refetch(); }}>{tr('إعادة المحاولة', 'Retry')}</Button>
+      </div>}
+      {(account.isLoading || catalog.isLoading || history.isLoading) && <p role="status">{t('subscription.states.loading')}</p>}
+      {!account.isError && <CurrentSubscriptionBanner subscription={current} getTierColor={getTierColor} t={t} />}
+      <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-sky-400/20 bg-sky-500/5 p-5">
+        <div className="space-y-2 text-sm text-[var(--color-text-secondary)]">
+          <p>{tr('الطلب يخص حسابك. الإدارة بتراجعه قبل التفعيل. مفيش خصم أو تجديد تلقائي.', 'Requests apply to your account and require admin review. No automatic charges or renewal.')}</p>
+          {latest && <p role="status" className="font-semibold text-sky-400">
+            {tr('آخر طلب', 'Latest request')} · <bdi>{latest.tier} · USD {Number(latest.price_usd)}</bdi> · {t('subscription.billing.' + latest.billing_cycle)} · {labels[latest.status]}
+          </p>}
+          {current?.subscription?.expires_at && <p>{tr('نهاية الفترة', 'Term ends')} · {new Date(current.subscription.expires_at).toLocaleDateString(language)}</p>}
         </div>
-      )}
-
-      {(isLoading || plansLoading) && !mySubscription && plans.length === 0 ? (
-        <div className="flex justify-center py-12">
-          <div className="w-8 h-8 border-2 border-sky-500 border-t-transparent rounded-full animate-spin" />
-        </div>
-      ) : (
-        <>
-          {/* Current Subscription Banner */}
-          <CurrentSubscriptionBanner subscription={mySubscription} getTierColor={getTierColor} t={t} />
-
-      {/* Billing Switcher */}
-      <div className="flex justify-center">
-        <div className="inline-flex items-center p-1 bg-[var(--color-surface)] border border-[var(--color-border)] rounded-xl">
-          <button
-            onClick={() => setBillingCycle('monthly')}
-            className={`px-5 py-2 text-xs font-semibold rounded-lg transition-all ${billingCycle === 'monthly' ? 'bg-sky-500 text-white shadow-sm' : 'text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)]'}`}
-          >
-            Monthly Billing
-          </button>
-          <button
-            onClick={() => setBillingCycle('annually')}
-            className={`px-5 py-2 text-xs font-semibold rounded-lg transition-all relative ${billingCycle === 'annually' ? 'bg-sky-500 text-white shadow-sm' : 'text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)]'}`}
-          >
-            Annual Billing
-            <span className="ml-2 px-1.5 py-0.5 bg-emerald-500 text-white text-[10px] rounded-full">Save 20%</span>
-          </button>
-        </div>
+        {pending && <Button variant="outline" disabled={mutation.isPending} onClick={() => mutation.mutate({cancel:latest.id})}>
+          {tr('سحب الطلب', 'Withdraw request')}
+        </Button>}
       </div>
-
-      {/* Pricing Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-        {plans.map((plan, index) => (
-          <PricingPlanCard
-            key={plan.tier}
-            plan={plan}
-            index={index}
-            billingCycle={billingCycle}
-            isCurrent={isCurrentTier(plan.tier)}
-            isPopular={plan.tier === 'professional'}
-            onUpgrade={(tier) => upgradeMutation.mutate(tier)}
-            isLoading={upgradeMutation.isLoading}
-            getTierIcon={getTierIcon}
-            getTierColor={getTierColor}
-            getSavings={getSavings}
-            getPrice={getPrice}
-            t={t}
-          />
-        ))}
+      <div className="flex justify-center gap-2">
+        {['monthly','annually'].map(term => <Button key={term} aria-pressed={cycle === term}
+          variant={cycle === term ? 'primary' : 'secondary'} onClick={() => setCycle(term)}>
+          {t('subscription.billing.' + term)}
+        </Button>)}
       </div>
-
-      {/* Feature Comparison Table */}
-      <FeatureComparisonTable plans={plans} t={t} />
-        </>
-      )}
+      <div className="grid grid-cols-1 gap-6 md:grid-cols-2 xl:grid-cols-3">
+        {plans.map((plan, index) => <PricingPlanCard
+          key={plan.tier} plan={plan} index={index} billingCycle={cycle}
+          isCurrent={current?.tier === plan.tier && (plan.tier === 'free' || current.subscription?.billing_cycle === cycle)}
+          isPopular={plan.tier === 'professional'} onUpgrade={request}
+          isLoading={!ready || pending || mutation.isPending} getTierIcon={getTierIcon}
+          getTierColor={getTierColor} getSavings={savings} getPrice={price} t={t}
+        />)}
+      </div>
+      {plans.length > 0 && <FeatureComparisonTable plans={plans} t={t} />}
     </div>
   );
 }

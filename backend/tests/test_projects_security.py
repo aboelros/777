@@ -7,6 +7,7 @@ from fastapi import status
 from app.main import app
 from app.domains.projects.models import Project, ProjectMember, ProjectRole
 from app.domains.auth.models import User
+from app.domains.billing.models import Subscription, SubscriptionTier
 from app.core.security import create_access_token
 
 from app.core.database import AsyncSessionLocal
@@ -129,7 +130,11 @@ async def test_missing_tenant_context_fails_closed(projects):
         assert response.status_code == status.HTTP_401_UNAUTHORIZED
 
 @pytest.mark.asyncio
-async def test_legitimate_owner_operations(projects, tokens, users):
+async def test_legitimate_owner_operations(projects, tokens, users, db_session):
+    # This project already has one worker. Provide two collaborator seats.
+    await set_tenant_seed_context(db_session, user_id=users["A"].id)
+    db_session.add(Subscription(user_id=users["A"].id, tier=SubscriptionTier.GROWTH, limit_team_members=2))
+    await db_session.commit()
     async with AsyncClient(transport=ASGITransport(app=app, raise_app_exceptions=False), base_url='http://test') as client:
         response = await client.post(
             f"/api/v1/projects/{projects['A'].id}/members?member_email={users['B'].email}&role=worker",

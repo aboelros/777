@@ -951,19 +951,28 @@ def generate_daily_reports(self, project_ids: list = None, limit: int = 50):
 
 
 @celery_app.task(bind=True, base=DatabaseTask)
-def train_model(self, training_id: str):
-    """
-    Train or fine-tune an AI model for a project.
+def train_model(self, training_id: str, project_id: str | None = None, channel: str = "whatsapp"):
+    """Validate a project's live example model. Do not simulate remote fine-tuning."""
+    from uuid import UUID
+    from app.core.context import TenantContext
+    from app.domains.ai.repository import BotInstructionRepository
+    from app.domains.ai.training import evaluate_training
 
-    Args:
-        training_id: UUID of the ModelTraining record
-    """
-    logger.info("Starting model training", training_id=training_id)
+    if not project_id:
+        return {"status": "failed", "training_id": training_id, "reason": "missing_project"}
 
-    # Placeholder for actual training logic
-    # In a real scenario, this would submit a job to Vertex AI
+    async def evaluate():
+        context = TenantContext(project_id=UUID(project_id), roles=["system"])
+        async with self.tenant_db(context.project_id) as db:
+            rules = await BotInstructionRepository(db).get_active_by_context(context)
+            result = evaluate_training(rules, channel)
+            if not result["checks"]:
+                return {"status": "failed", "training_id": training_id, "reason": "no_examples"}
+            # Do not place customer examples in Celery's result backend.
+            return {"status": "completed", "training_id": training_id, "channel": channel,
+                    "evaluation": result["counts"], "examples": len(result["checks"])}
 
-    return {"status": "completed", "training_id": training_id, "note": "Training simulation completed"}
+    return self.run_coro(evaluate())
 
 
 @celery_app.task(name="app.workers.tasks.cleanup_old_logs", bind=True, base=DatabaseTask)

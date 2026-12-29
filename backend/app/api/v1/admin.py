@@ -15,6 +15,7 @@ from app.core.database import get_db, get_auth_db
 from app.core.security import get_current_user_id, get_password_hash, require_role
 from app.domains.auth.models import User, UserRole
 from app.services.admin_service import AdminService
+from app.services import plan_changes
 from app.services.admin_telemetry_service import AdminTelemetryService
 from app.services.admin_user_verification import resolve_users_email_verification
 from app.api.v1.admin_schemas import (
@@ -233,14 +234,30 @@ async def update_project(
     return {"success": True, "project_id": str(project_id), "is_active": payload.is_active}
 
 
+@router.get("/billing/change-requests")
+async def list_plan_requests(
+    actor_id: str = Depends(get_current_user_id), db: AsyncSession = Depends(get_db),
+):
+    return await plan_changes.pending(db, UUID(actor_id))
+
+
+@router.post("/billing/change-requests/{request_id}/review")
+async def review_plan_request(
+    request_id: UUID, payload: plan_changes.Review,
+    actor_id: str = Depends(get_current_user_id), db: AsyncSession = Depends(get_db),
+):
+    return await plan_changes.review(db, UUID(actor_id), request_id, payload)
+
+
 @router.get("/billing/subscriptions")
 async def list_subscriptions(
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
+    actor_id: str = Depends(get_current_user_id),
     db: AsyncSession = Depends(get_db),
 ) -> Dict[str, Any]:
-    """List all user subscriptions and quotas."""
-    return await AdminService.list_subscriptions(db, page=page, page_size=page_size)
+    """List subscriptions visible to the active platform administrator."""
+    return await AdminService.list_subscriptions(db, actor_id=UUID(actor_id), page=page, page_size=page_size)
 
 
 @router.patch("/billing/subscriptions/{user_id}")

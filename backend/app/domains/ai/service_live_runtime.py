@@ -2,7 +2,7 @@
 
 from contextvars import ContextVar
 from typing import Dict, Any, Optional, List, Tuple
-from uuid import UUID
+from uuid import NAMESPACE_URL, UUID, uuid5
 import structlog
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -108,12 +108,12 @@ class CanonicalAIRuntime(AIOrchestrator):
                 persona_svc = PersonaService(UnitOfWork(self.db))
                 active_persona = await persona_svc.get_active_persona(ctx)
                 if active_persona:
-                    from sqlalchemy import select
-                    from app.domains.projects.models import Project
-                    proj = (await self.db.execute(select(Project).where(Project.id == ctx.project_id))).scalar_one_or_none()
-                    if proj:
-                        proj.personality_prompt = persona_svc.compile_persona_prompt(active_persona)
-                        proj.bot_name = active_persona.name
+                    # A published persona belongs to this turn. Do not dirty the mapped
+                    # Project or overwrite merchant settings during a later autoflush.
+                    self._turn_set("persona", "_persona", {
+                        "prompt": persona_svc.compile_persona_prompt(active_persona),
+                        "name": active_persona.name,
+                    })
             except Exception as p_err:
                 logger.warning("Could not load published persona; using default", error=str(p_err))
             res = await super().process_customer_message(
@@ -131,20 +131,6 @@ class CanonicalAIRuntime(AIOrchestrator):
             if _TURN_CTX.get() is turn_ctx:
                 _TURN_CTX.set(None)
             self.clear_turn_context(reset_ctx=False)
-
-    async def _check_inventory(self, project_id: UUID, query: str, product_id: Optional[str] = None) -> Dict[str, Any]:
-        """Grounded inventory lookup via CatalogGroundingService with variant support."""
-        search_query = product_id or query or "all"
-        fact = await CatalogGroundingService(self.db).ground_product_query(project_id=project_id, query=search_query)
-        if not fact.is_grounded:
-            return {"status": "success", "found": False, "message": f"No products matching '{search_query}' found in verified catalog.", "suggestion": "Please check with the sales team for custom requests."}
-        template = f"المنتج: {fact.product_name}" + (f" ({fact.variant_title})" if fact.variant_title else "") + f"\n💰 السعر: {fact.effective_price or fact.price} {fact.currency}\n📦 الحالة: {fact.availability_label}"
-        return {
-            "status": "success", "found": True, "product_name": fact.product_name, "variant_title": fact.variant_title,
-            "in_stock": fact.is_in_stock, "status_label": fact.availability_label,
-            "unit_price": float(fact.effective_price or fact.price or 0.0),
-            "currency": fact.currency, "is_grounded": True, "final_response_template": template
-        }
 
     async def _get_knowledge_context(self, project_id: UUID, query: str) -> str:
         """Fetch verified knowledge via HybridRetriever with attribution and conflict guards."""
@@ -194,9 +180,40 @@ class CanonicalAIRuntime(AIOrchestrator):
         shipping_address: Optional[str] = None, customer_name: Optional[str] = None,
         customer_phone: Optional[str] = None, customer_email: Optional[str] = None, notes: Optional[str] = None
     ) -> Dict[str, Any]:
-        """Authoritative order creation via OrderIntegrityService; ignores LLM prices."""
+        """Validate the entire selection before any stock deductions."""
+        if not all(str(field or "").strip() for field in (shipping_address, customer_name, customer_phone)):
+            return {"status": "error", "message": "Collect name, phone and shipping address first."}
+        context = self._resolve_context(project_id)
+        catalog = CatalogGroundingService(self.db)
+        currency = None
+        verified = []
+        for item in items:
+            try:
+                product_id = UUID(str(item.get("product_id")))
+                quantity = item.get("quantity")
+                if type(quantity) not in (int, float) or quantity < 1 or int(quantity) != quantity:
+                    raise ValueError
+            except (AttributeError, TypeError, ValueError, OverflowError):
+                return {"status": "error", "message": "Verify the product ID and positive whole quantity."}
+            product = await catalog.repo.get_product(context.project_id, product_id)
+            if not product or not product.is_active or product.status != "active":
+                return {"status": "error", "message": "Product unavailable."}
+            variant_id = item.get("variant_id")
+            variant = next((v for v in product.variants if str(v.id) == variant_id
+                            and v.project_id == context.project_id and v.status == "active" and not v.deleted_at), None)
+            if (product.variants or variant_id) and not variant:
+                return {"status": "error", "message": "Ask for the exact available variant before ordering."}
+            fact = catalog.fact_for(product, variant)
+            if not fact.is_grounded or not fact.is_in_stock or quantity > (fact.available_quantity or 0):
+                return {"status": "error", "message": "Price or requested quantity unavailable."}
+            if currency and currency != fact.currency:
+                return {"status": "error", "message": "Different currencies require separate orders."}
+            currency = fact.currency
+            verified.append({"product_id": str(product_id), "variant_id": variant_id, "quantity": int(quantity)})
+        source = self._turn_get("message_id", "_active_message_id")
         return await OrderIntegrityService.create_verified_order(
-            session=self.db, project_id=project_id, customer_id=customer_id, raw_items=items,
+            session=self.db, project_id=context.project_id, customer_id=customer_id, raw_items=verified,
+            idempotency_key=f"AI-{uuid5(NAMESPACE_URL, str(source)).hex}" if source else None,
             shipping_address=shipping_address, customer_name=customer_name,
             customer_phone=customer_phone, customer_email=customer_email, notes=notes
         )

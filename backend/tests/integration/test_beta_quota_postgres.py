@@ -196,6 +196,104 @@ async def store(postgres, schema):
 
 
 @pytest.mark.asyncio
+async def test_live_ai_catalog_under_tenant_role(store):
+    from app.domains.ai.sales_turn import CatalogQuery, catalog_reply
+    from app.domains.ai.tools.service_grounding import CatalogGroundingService
+    from app.domains.products.models import Product, ProductVariant
+
+    db, project = store
+    hoodie = Product(project_id=project, name="Hoodie", price=850, currency="EGP", stock_quantity=20)
+    db.add_all([
+        hoodie,
+        Product(project_id=project, name="أحذية", price=500, currency="EGP", stock_quantity=3),
+        Product(project_id=project, name="Archived", status="archived", price=1),
+        Product(project_id=project, name="Hidden", is_active=False, price=1),
+        Product(project_id=project, name="Unlisted", inventory_tracking=False, price=None),
+        Product(project_id=project, name="Jacket", price=10, currency="USD", stock_quantity=3),
+    ])
+    await db.flush()
+    for size, price, reserved in [("XL", 490, 2), ("M", 500, 0)]:
+        db.add(ProductVariant(
+            product_id=hoodie.id, project_id=project, sku="HD-" + size, title="Black " + size,
+            options={"color": "black", "size": size}, price=price, currency="EGP",
+            stock_quantity=2, reserved_quantity=reserved,
+        ))
+    db.add(ProductVariant(product_id=hoodie.id, project_id=project, sku="draft",
+                          title="Red", price=1, status="draft"))
+    await db.flush()
+    service = CatalogGroundingService(db)
+
+    async def search(message, **kwargs):
+        return await service.search(project, CatalogQuery.parse(message), **kwargs)
+
+    assert await service.search(uuid4(), CatalogQuery.parse("all")) == []
+    assert await search("all", product_id="bad-id") == []
+    assert len(await search("all", product_id=str(hoodie.id))) == 2
+    catalog = await search("all")
+    assert len(catalog) == 5
+    unknown = next(p for p in catalog if p["name"] == "Unlisted")
+    assert unknown["price"] is None and unknown["availability"] == "unknown"
+    assert [p["name"] for p in await search("الاحذيه بكام؟")] == ["أحذية"]
+    assert {p["sku"] for p in await search("الهودي الاسود")} == {"HD-XL", "HD-M"}
+    assert [p["sku"] for p in await search("under 500 EGP")] == ["HD-XL"]
+    assert len(await search("لحد ٥٠٠ جنيه")) == 3
+    assert (await search("HD-M"))[0]["price"] == "500.00"
+    query = CatalogQuery.for_turn("طب XL بكام؟", [{"role": "user", "content": "عايز الهودي الأسود"}])
+    match, = await service.search(project, query)
+    assert match["sku"] == "HD-XL" and match["availability"] == "sold_out"
+    assert "490.00 EGP" in catalog_reply(query, [match], "Arabic")
+    await db.execute(text("UPDATE product_variants SET reserved_quantity=0,price=499.95 WHERE sku='HD-XL'"))
+    fresh, = await search("HD-XL")
+    assert fresh["price"] == "499.95" and fresh["availability"] == "available"
+
+
+@pytest.mark.asyncio
+async def test_live_sales_history_and_variant_checkout(store):
+    from datetime import datetime, timedelta, timezone
+    from app.core.context import TenantContext
+    from app.domains.ai.service_live_runtime import CanonicalAIRuntime
+    from app.domains.customers.models import CustomerProfile
+    from app.domains.messages.models import Message, MessageDirection
+    from app.domains.products.models import Product, ProductVariant
+
+    db, project = store
+    customer = CustomerProfile(project_id=project, customer_id=str(uuid4()))
+    product = Product(project_id=project, name="Hoodie", currency="EGP", price=700)
+    db.add_all([customer, product])
+    await db.flush()
+    variant = ProductVariant(project_id=project, product_id=product.id, title="Black XL",
+                             sku="HD-XL", stock_quantity=4, reserved_quantity=1, currency="EGP", price=490)
+    db.add(variant)
+    now = datetime.now(timezone.utc)
+    source = uuid4()
+    for n, content in enumerate(["old", "/reset", "HD-XL", "private", "failed", "confirm order", "future"]):
+        db.add(Message(id=source if n == 5 else uuid4(), project_id=project, customer_id=customer.id,
+                       direction=MessageDirection.INBOUND, provider="fixture", content=content,
+                       status="failed" if n == 4 else "sent", platform="instagram" if n == 3 else "whatsapp",
+                       created_at=now + timedelta(seconds=n)))
+    await db.flush()
+    runtime = object.__new__(CanonicalAIRuntime)
+    runtime.db, runtime.context = db, TenantContext(project_id=project, roles=["system"])
+    runtime.clear_turn_context()
+    history = await runtime._get_conversation_history(customer.id, channel="whatsapp", source_id=source)
+    assert [m["content"] for m in history] == ["HD-XL"]
+    fields = dict(customer_id=customer.id, project_id=project, shipping_address="Fixture street",
+                  customer_name="Test", customer_phone="000")
+    selection = {"product_id": str(product.id), "quantity": 2, "price": 1}
+    ambiguous = await runtime._create_order(items=[selection], **fields)
+    assert ambiguous["status"] == "error"
+    selection["variant_id"] = str(variant.id)
+    excessive = await runtime._create_order(items=[{**selection, "quantity": 4}], **fields)
+    assert excessive["status"] == "error"
+    assert await db.scalar(text("SELECT count(*) FROM orders")) == 0
+    result = await runtime._create_order(items=[selection], **fields)
+    assert result["status"] == "success", result
+    assert result["total"] == 980 and result["currency"] == "EGP"
+    assert await db.scalar(text("SELECT stock_quantity FROM product_variants WHERE sku='HD-XL'")) == 2
+    assert await db.scalar(text("SELECT customer->>'name' FROM orders")) == "Test"
+
+
+@pytest.mark.asyncio
 async def test_smart_tracker_exhausted_ai_quota_never_calls_provider_or_persists(store):
     from app.services.smart_tracker import SmartTrackerService
 

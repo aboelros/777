@@ -213,10 +213,11 @@ class PersonaService:
 
     async def get_active_persona(self, context: TenantContext) -> Optional[PersonaResponse]:
         """Fetch active published persona if configured."""
-        try:
-            return await self.get_persona(context)
-        except Exception:
+        # The live reader must not create a default persona or commit a caller's transaction.
+        persona = await PersonaRepository(self.uow.session).get_by_project(context)
+        if not persona or not persona.is_active or not persona.active_version_id:
             return None
+        return self._build_persona_response(persona, version_number=None)
 
     @classmethod
     def compile_persona_prompt(cls, persona: Any) -> str:
@@ -231,8 +232,10 @@ class PersonaService:
         active_objs = [k for k, v in objectives.items() if v]
 
         return (
-            f"You are {name}, a real human {role}.\n"
-            f"Dialect & Linguistic Rules: {dialect_text}\n"
+            f"You are {name}, the store’s automated {role}.\n"
+            f"Brand: {getattr(persona, 'brand_name', '') or ''}\n"
+            f"Store guidance: {getattr(persona, 'system_instructions', '') or ''}\n"
+            f"Preferred style when it matches the customer's language: {dialect_text}\n"
             f"Formality Level (1-5): {formality}\n"
             f"Personality Traits: {traits}\n"
             f"Active Sales Objectives: {active_objs}\n"

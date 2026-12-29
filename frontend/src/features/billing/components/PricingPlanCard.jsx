@@ -1,4 +1,3 @@
-import React from 'react';
 import PropTypes from 'prop-types';
 import { motion } from 'framer-motion';
 import { Check, ArrowRight } from 'lucide-react';
@@ -22,6 +21,7 @@ export default function PricingPlanCard({
   getPrice,
   t
 }) {
+  const labels = t('subscription.comparison.features');
   const Icon = getTierIcon(plan.tier);
   const savings = getSavings(plan);
   const price = getPrice(plan);
@@ -42,7 +42,7 @@ export default function PricingPlanCard({
       )}
 
       <GlassCard
-        className={`p-6 flex-1 flex flex-col justify-between ${
+        className={`p-6 h-full flex flex-col justify-between ${
           isPopular ? 'border-2 border-sky-500 shadow-neon' : ''
         } ${isCurrent ? 'border-2 border-emerald-500/80' : ''}`}
       >
@@ -60,7 +60,7 @@ export default function PricingPlanCard({
               {plan.name}
             </h3>
             <p className="text-xs text-[var(--color-text-muted)] min-h-[36px]">
-              {plan.description}
+              {labels.team_members} · {plan.limits.team_members >= 999999 ? t('subscription.comparison.unlimited') : plan.limits.team_members}
             </p>
           </div>
 
@@ -71,23 +71,23 @@ export default function PricingPlanCard({
                 ${price}
               </span>
               <span className="text-xs text-[var(--color-text-muted)]">
-                {billingCycle === 'monthly' ? '/month' : '/year'}
+                {t(billingCycle === 'monthly' ? 'subscription.cards.mo' : 'subscription.cards.yr')}
               </span>
             </div>
             {savings && (
               <p className="text-xs text-emerald-400 mt-1 font-medium">
-                Save ${savings.amount} ({savings.percentage}%) annually
+                {t('subscription.cards.save_amount').replace('{amount}', '$' + savings.amount).replace('{percent}', savings.percentage)}
               </p>
             )}
           </div>
 
           {/* Feature list */}
           <div className="space-y-2.5 mb-6">
-            {(plan.features || []).slice(0, 8).map((feature, idx) => (
+            {['messages','orders','ai_requests','projects','integrations','storage_gb'].map((feature, idx) => (
               <div key={idx} className="flex items-start gap-2.5">
                 <Check className="w-4 h-4 text-sky-400 flex-shrink-0 mt-0.5" />
                 <span className="text-xs text-[var(--color-text-secondary)] leading-relaxed">
-                  {feature}
+                  {labels[feature === 'storage_gb' ? 'storage' : feature]} · {plan.limits[feature] >= 999999 ? t('subscription.comparison.unlimited') : plan.limits[feature].toLocaleString() + (feature === 'storage_gb' ? ' GB' : '')}
                 </span>
               </div>
             ))}
@@ -99,16 +99,15 @@ export default function PricingPlanCard({
           onClick={() => !isCurrent && onUpgrade(plan.tier)}
           disabled={isCurrent || isLoading}
           variant={isCurrent ? 'secondary' : isPopular ? 'primary' : 'outline'}
-          fullWidth
-          className="mt-4"
+          className="mt-auto w-full"
         >
           {isCurrent ? (
             <span className="flex items-center gap-2 text-emerald-400">
-              <Check className="w-4 h-4" /> Current Active Plan
+              <Check className="w-4 h-4" /> {t('subscription.cards.buttons.current')}
             </span>
           ) : (
             <span className="flex items-center justify-center gap-2">
-              {plan.tier === 'free' ? 'Select Free Tier' : 'Upgrade Workspace'}
+              {t('subscription.cards.buttons.request')}
               <ArrowRight className="w-4 h-4" />
             </span>
           )}

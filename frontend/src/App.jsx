@@ -18,6 +18,7 @@ const CommandPalette = lazy(() => import('./components/CommandPalette'));
 
 // Lazy loaded feature pages
 const Dashboard = lazy(() => import('./features/analytics/pages/Dashboard'));
+const Team = lazy(() => import('./components/TeamManagement'));
 const Projects = lazy(() => import('./features/projects/pages/Projects'));
 const Assistant = lazy(() => import('./features/ai/pages/Assistant'));
 const Deals = lazy(() => import('./features/crm/pages/Deals'));
@@ -61,10 +62,7 @@ const queryClient = new QueryClient({
 function ProtectedRoute({ children }) {
   const { isAuthenticated, isLoading } = useAuthStore();
 
-  // Testing mode - bypass authentication
-  const testingMode = import.meta.env.VITE_TESTING_MODE === 'true';
-
-  if (testingMode) {
+  if (import.meta.env.DEV && import.meta.env.VITE_TESTING_MODE === 'true') {
     return children;
   }
 
@@ -92,7 +90,6 @@ function MainLayout() {
   }, []);
   useEffect(() => { drawer.current?.close(); }, [location.key]);
   const isInbox = location.pathname.startsWith('/inbox') || location.pathname.startsWith('/messages');
-  const testingMode = import.meta.env.VITE_TESTING_MODE === 'true';
   const [showCreateProject, setShowCreateProject] = useState(false);
   const { currentProject, projects, loadProjects } = useProjectStore();
 
@@ -194,6 +191,7 @@ function App() {
                 }
               >
               <Route path="/" element={<Dashboard />} />
+              <Route path="/team" element={<Team />} />
               <Route path="/projects" element={<Projects />} />
               <Route path="/assistant" element={<Assistant />} />
               <Route path="/integrations" element={<Integrations />} />
