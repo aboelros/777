@@ -72,7 +72,7 @@ export default function InstructionModal({ instruction, onClose, onSave, saving 
           <button type="button" aria-label={ar ? 'إغلاق' : 'Close'} disabled={saving} onClick={onClose} className="p-2"><X size={18} /></button>
         </div>
         <div className="space-y-5 p-4 sm:p-6">
-          <div className="grid grid-cols-[1fr_6rem] gap-3">
+          <div className="grid grid-cols-[minmax(0,1fr)_6rem] gap-3">
             <label className="text-sm font-semibold">{ar ? 'عنوان القاعدة' : 'Rule title'}
               <input required dir="auto" className={inputStyle + ' mt-2'} maxLength={255} value={form.title}
                 placeholder={ar ? 'مثلاً، اختيار المقاس' : 'e.g. Choosing a size'} onChange={e => field('title', e.target.value)} />

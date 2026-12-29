@@ -94,7 +94,7 @@ export default function InstructionsTab({ projectId, revision, instructions, can
   const count = active.flatMap(r => r.examples || []).filter(p => toPair(p).customer).length;
   const topics = topicLabels(ar);
   return (
-    <div className="grid gap-5 items-start lg:grid-cols-[minmax(0,1.55fr)_minmax(300px,1fr)]">
+    <div className="grid grid-cols-1 gap-5 items-start lg:grid-cols-[minmax(0,1.55fr)_minmax(300px,1fr)]">
       <section className="min-w-0 space-y-4">
         <div className="flex justify-between items-center gap-3 flex-wrap">
           <h2 className="text-sm font-bold">{ar ? 'قواعد مفعّلة' : 'Active rules'} · {active.length}
@@ -120,7 +120,7 @@ export default function InstructionsTab({ projectId, revision, instructions, can
         ) : !shown.length ? <p className="py-8 text-secondary">{ar ? 'مفيش نتائج مطابقة.' : 'No matching rules.'}</p> : shown.map(r => (
           <article key={r.id} className="rounded-2xl border border-white/10 p-5 bg-surface-card space-y-3 break-words">
             <div className="flex items-center gap-2 justify-between">
-              <h3 className="font-bold" dir="auto">{r.title}</h3>
+              <h3 className="font-bold min-w-0" dir="auto">{r.title}</h3>
               <button disabled={busy || !canEdit} role="switch" aria-checked={r.is_active}
                 onClick={() => onToggle(r)} className={`flex items-center gap-2 text-xs py-1.5 rounded-full px-3 shrink-0 ${r.is_active ? 'bg-status-success/10 text-status-success' : 'text-secondary bg-surface-subtle'}`}>
                 <span className="w-1.5 h-1.5 bg-current rounded-full" />

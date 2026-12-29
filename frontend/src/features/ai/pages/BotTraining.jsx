@@ -62,7 +62,7 @@ function TrainingWorkspace({ currentProject }) {
   ];
 
   return (
-    <div className="mx-auto max-w-7xl px-4 py-6 md:px-7 space-y-6">
+    <div className="mx-auto w-full min-w-0 max-w-7xl px-4 py-6 md:px-7 space-y-6">
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold flex items-center gap-3 text-primary tracking-tight">
@@ -88,7 +88,7 @@ function TrainingWorkspace({ currentProject }) {
         </div>
       </div>
 
-      <div className="flex items-center gap-2 border-b border-white/10 pb-2 overflow-x-auto">
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 border-b border-white/10 pb-2">
         {TABS.map((tab) => {
           const Icon = tab.icon;
           const isActive = activeTab === tab.id;
@@ -97,11 +97,11 @@ function TrainingWorkspace({ currentProject }) {
               key={tab.id}
               aria-pressed={isActive}
               onClick={() => { setActiveTab(tab.id); setSearchTerm(''); }}
-              className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold transition-all whitespace-nowrap relative border border-transparent ${
+              className={`flex items-center justify-center gap-2 px-2 py-2.5 rounded-xl text-xs sm:text-sm font-semibold transition-colors border border-transparent ${
                 isActive ? 'text-primary bg-brand-accent/10 border-brand-accent/30' : 'text-muted hover:text-primary hover:bg-surface-subtle/50'
               }`}
             >
-              <Icon className={`w-4 h-4 ${isActive ? 'text-brand-primary' : ''}`} />
+              <Icon className={`w-4 h-4 shrink-0 ${isActive ? 'text-brand-primary' : ''}`} />
               {tab.label}
             </button>
           );

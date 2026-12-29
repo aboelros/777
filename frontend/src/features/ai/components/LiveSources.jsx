@@ -45,7 +45,7 @@ export default function LiveSources({ projectId, canEdit, notes }) {
   const busy = publish.isPending || withdraw.isPending || test.isPending;
   const evidence = test.data;
   return (
-    <div className="grid gap-5 lg:grid-cols-[minmax(0,1.4fr)_minmax(300px,1fr)] items-start">
+    <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1.4fr)_minmax(300px,1fr)] items-start">
       <section className="rounded-2xl border border-white/10 bg-surface-card p-5 space-y-4">
         <div className="flex items-center justify-between flex-wrap gap-3">
           <h2 className="font-bold">{ar ? 'مصادر المساعد' : 'Assistant sources'}</h2>
@@ -67,7 +67,7 @@ export default function LiveSources({ projectId, canEdit, notes }) {
             value={content} onChange={e => setContent(e.target.value)} />
           <p className="text-xs text-secondary leading-5">{ar ? 'النشر بيفهرس النص باستخدام مزوّد الذكاء الاصطناعي المربوط بالمتجر.' : 'Publishing indexes this text with the store’s configured AI provider.'}</p>
           {publish.isError && <p role="alert" className="text-status-danger text-sm">{ar ? 'فشلت الفهرسة. راجع النص وإعدادات المزوّد.' : 'Indexing failed. Check the text and provider settings.'}</p>}
-          <div className="flex gap-2">
+          <div className="flex gap-2 flex-wrap">
             <Button type="submit" isLoading={publish.isPending} disabled={busy || !title.trim() || content.trim().length < 5}>{ar ? 'نشر المصدر' : 'Publish source'}</Button>
             <Button variant="ghost" disabled={busy} onClick={() => setEditing(false)}>{ar ? 'إلغاء' : 'Cancel'}</Button>
           </div>
